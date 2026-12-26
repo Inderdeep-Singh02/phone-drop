@@ -10,6 +10,7 @@ use crate::host;
 
 /// Seconds until something nobody collected is thrown away.
 const KEPT: f64 = 60.0 * 60.0;
+const LIST: &str = "list.json";
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Waiting {
@@ -37,19 +38,42 @@ fn is_for_photos(name: &str) -> bool {
     ["jpg", "jpeg", "png", "gif", "heic", "heif", "webp", "tif", "tiff", "dng", "mov", "mp4", "m4v"].contains(&&*ending)
 }
 
+/// One row of what `keep` wrote.
+fn read(row: &Value, folder: &Path) -> Option<Waiting> {
+    let (id, name) = (row["id"].as_str()?.to_string(), row["name"].as_str()?.to_string());
+    let kind = ["text", "photo", "file"].into_iter().find(|kind| row["kind"] == *kind)?;
+    let path = (kind != "text").then(|| folder.join(&id));
+    let there = id.bytes().all(|letter| letter.is_ascii_hexdigit()) && path.as_ref().is_none_or(|path| path.is_file());
+    let (at, size, collected) = (row["at"].as_f64()?, row["size"].as_u64()?, row["collected"].as_f64());
+    there.then_some(Waiting { id, at, kind, name, size, collected, path })
+}
+
 fn many(count: usize, one: &str) -> String {
     if count == 1 { format!("1 {one}") } else { format!("{count} {one}s") }
 }
 
 impl Outbox {
-    /// Whatever was left from last time is gone.
+    /// Whatever was left from last time is gone, unless it was an update that ended it.
     pub fn open(data: &Path) -> std::io::Result<Self> {
         let folder = data.join("waiting");
         std::fs::create_dir_all(&folder)?;
-        for left in std::fs::read_dir(&folder)?.flatten() {
-            let _ = std::fs::remove_file(left.path());
+        let kept = std::fs::read(folder.join(LIST)).ok().and_then(|list| serde_json::from_slice::<Vec<Value>>(&list).ok());
+        let items: Vec<Waiting> = kept.unwrap_or_default().iter().rev().filter_map(|row| read(row, &folder)).collect();
+        for left in std::fs::read_dir(&folder)?.flatten().map(|left| left.path()) {
+            if !items.iter().any(|item| item.path.as_ref() == Some(&left)) {
+                let _ = std::fs::remove_file(left);
+            }
         }
-        Ok(Self { folder, items: Default::default() })
+        Ok(Self { folder, items: Mutex::new(items) })
+    }
+
+    /// So that what is waiting goes on waiting after an update.
+    pub fn keep(&self) -> std::io::Result<()> {
+        std::fs::write(self.folder.join(LIST), serde_json::to_vec(&self.rows())?)
+    }
+
+    pub fn do_not_keep(&self) {
+        let _ = std::fs::remove_file(self.folder.join(LIST));
     }
 
     pub fn add_text(&self, text: &str) -> std::io::Result<()> {
@@ -197,5 +221,31 @@ mod tests {
         outbox.items.lock().unwrap().iter_mut().for_each(|item| item.at -= KEPT);
         assert!(outbox.rows().is_empty() && !old.path.unwrap().exists(), "nobody came for it");
         std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn what_waits_is_the_same_after_an_update() {
+        let data = std::env::temp_dir().join(format!("phonedrop-outbox-{}", std::process::id()));
+        let before = Outbox::open(&data).unwrap();
+        std::fs::write(data.join("plan"), "plan").unwrap();
+        before.add_text("hello").unwrap();
+        before.add_file("Plan.pdf", &data.join("plan")).unwrap();
+        let rows = |outbox: &Outbox| serde_json::to_string(&outbox.rows()).unwrap();
+        let expected = rows(&before);
+        before.keep().unwrap();
+        let after = Outbox::open(&data).unwrap();
+        assert_eq!(rows(&after), expected);
+        assert!(after.rows().iter().all(|item| item.path.as_ref().is_none_or(|path| path.is_file())));
+        // Without an update in between, nothing is kept.
+        assert!(Outbox::open(&data).unwrap().rows().is_empty());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn times_are_read_back_exactly() {
+        // Without serde_json's float_roundtrip, some come back a little different.
+        let times = (0..20_000).map(|step| 1798293626.0 + step as f64 * 0.012_345_67);
+        let changed = times.filter(|time| serde_json::from_str::<f64>(&serde_json::to_string(time).unwrap()).unwrap() != *time);
+        assert_eq!(changed.count(), 0);
     }
 }

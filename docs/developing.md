@@ -17,6 +17,7 @@ page in a browser.
 | `src/outbox.rs` | What waits for a phone |
 | `src/send.rs`, `src/places.rs`, `src/notice.rs` | Sending without the page; the Start menu and Send to; the message in the corner |
 | `src/clipboard.rs`, `src/picture.rs` | The Windows clipboard; pictures, including the iPhone's HEIC |
+| `src/update.rs`, `src/news.rs`, `src/fetch.rs` | Looking for a new version and getting it; checking its signature; asking GitHub |
 | `src/firewall.rs`, `src/host.rs`, `src/autostart.rs`, `src/journal.rs` | Letting phones in; everything else that is Windows' own; the log |
 | `web/laptop.html`, `web/phone.html` | The two pages, built into the program |
 | `shortcuts/make.py` | Writes the Shortcut |
@@ -30,6 +31,8 @@ your menus and keys. Files given to `PhoneDrop.exe` are sent to the phone, and `
 
 The scripts in `checks` start copies of their own on a pretend network, for example `python checks/network.py`. They need
 Python with Pillow, and some use the clipboard for a moment and put its text back.
+
+`python checks/update.py` builds an older and a newer version and lets the first replace itself with the second.
 
 ## The Shortcut
 
@@ -49,11 +52,14 @@ the laptop's answer says what to do and each **If** only asks whether there is a
 
 ## Publishing a version
 
-Set the version in `Cargo.toml`, say what is new in `docs/whats-new.md`, and commit. Then mark it and send it:
+Say what is new in `docs/whats-new.md`. Its list becomes the text on the download page and in the app. Commit, then:
 
 ```powershell
-git tag v0.1.1
-git push origin main v0.1.1
+powershell -ExecutionPolicy Bypass -File publish.ps1 0.2.0
 ```
 
-GitHub builds the program and puts it on the download page.
+This sends the version to GitHub, which builds the program and puts it on the download page. The script then signs it and
+announces it in `update.txt`, which is what every Phone Drop reads.
+
+- The signing key is in `.control-deck\signing-key.txt` in the publisher's user folder, the same one as for Sidelap, and never
+  in this project. Keep a copy. Without it, installed copies accept no more updates.

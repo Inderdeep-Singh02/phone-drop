@@ -61,6 +61,22 @@ the clock shows which one you have.
 The page behind the code does both directions too, in any phone's browser, also on Android. Photos you save from it go to
 Photos, and other files to your browser's downloads. It also shows how to make your own Shortcuts.
 
+## Turning it off and on
+
+- To stop it, right-click its icon near the clock and choose **Quit**. Your phone can't reach the laptop then, and what was
+  still waiting for your phone is gone.
+- To start it again, press the Windows key, type **Phone Drop** and press Enter.
+- With **Start with Windows** ticked in **Settings**, it comes back by itself the next time you sign in.
+
+## Updates
+
+When a new version is out, Phone Drop says so. Click **Update** on its page, and it downloads the new version, replaces itself
+and is back in a few seconds. Your phone stays linked, and what is waiting for it stays there.
+
+It asks GitHub for the newest version once a day, and when you open its page. It sends nothing about you, your laptop or what
+you send. Every update is signed, and Phone Drop refuses one that doesn't come from the publisher. To turn this off, untick
+**Look for new versions** in **Settings**.
+
 ## Is it safe?
 
 - It only listens on networks you approved. On any other network it is off.
@@ -73,7 +89,8 @@ Photos, and other files to your browser's downloads. It also shows how to make y
   before running one.
 - **It is not encrypted on the way**, so only approve networks you trust, like your home Wi-Fi or your own hotspot, and
   only send while you're on one.
-- The program itself never uses the internet. Your phone gets the Shortcut from Apple's iCloud.
+- What you send never goes through the internet. The program only goes there to look for [updates](#updates), and your phone
+  gets the Shortcut from Apple's iCloud.
 
 ## If something doesn't work
 

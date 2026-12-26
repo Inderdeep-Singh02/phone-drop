@@ -1,11 +1,12 @@
 //! Starting, staying on and quitting, and a few things only Windows knows.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
 use tray_icon::{Icon, TrayIconBuilder};
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM};
 use windows::Win32::NetworkManagement::IpHelper::{MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW, NotifyUnicastIpAddressChange};
 use windows::Win32::Networking::WinSock::AF_INET;
 use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
@@ -127,6 +128,42 @@ pub fn tray_icon() -> TrayIconBuilder {
     reader.next_frame(&mut pixels).expect("bad embedded icon");
     let icon = Icon::from_rgba(pixels, 32, 32).expect("bad embedded icon");
     TrayIconBuilder::new().with_icon(icon).with_menu_on_left_click(false)
+}
+
+// ------------------------------------------------------------------------- updates
+
+/// Puts another version in the place of this one and starts it. If that fails, this one stays.
+pub fn change_to(new: &[u8], arguments: &[String]) -> std::io::Result<()> {
+    let program = std::env::current_exe()?;
+    let (coming, old) = (program.with_extension("new"), program.with_extension("old"));
+    if let Err(error) = std::fs::write(&coming, new) {
+        let _ = std::fs::remove_file(&coming);
+        return Err(error);
+    }
+    let _ = std::fs::remove_file(&old);
+    // Windows doesn't let anyone overwrite a program that is running, but it can be renamed.
+    std::fs::rename(&program, &old)?;
+    let after = ["--after".to_string(), std::process::id().to_string()];
+    let started = std::fs::rename(&coming, &program).and_then(|()| Command::new(&program).args(arguments).args(after).spawn());
+    if let Err(error) = started {
+        let _ = std::fs::remove_file(&program);
+        std::fs::rename(&old, &program)?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Waits until the version before this one has quit.
+pub fn wait_for_end(process: u32) {
+    if let Ok(process) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, process) } {
+        unsafe { WaitForSingleObject(process, 15_000) };
+        let _ = unsafe { CloseHandle(process) };
+    }
+}
+
+/// Removes the version before this one.
+pub fn clean_up() {
+    let _ = std::fs::remove_file(std::env::current_exe().unwrap_or_default().with_extension("old"));
 }
 
 // ------------------------------------------------------------------- opening things

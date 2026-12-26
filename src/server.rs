@@ -41,6 +41,7 @@ use crate::networks::{Approved, Network};
 use crate::outbox::{Outbox, Waiting};
 use crate::phones::{Phones, name_of};
 use crate::places::Places;
+use crate::update::{Tell, Updates};
 use crate::{autostart, firewall, here, host, picture};
 
 const LARGEST: u64 = 5 << 30;
@@ -75,6 +76,10 @@ pub struct Options {
     pub menus: Vec<PathBuf>,
     /// The keys that send what was copied.
     pub keys: Option<&'static str>,
+    /// Shows that there is a newer version. Without it, nothing looks for one by itself.
+    pub tell: Option<Tell>,
+    /// What a newer version is started with.
+    pub arguments: Vec<String>,
 }
 
 struct Now {
@@ -97,6 +102,8 @@ pub struct App {
     pretend: Option<Ipv4Addr>,
     places: Places,
     keys: Option<&'static str>,
+    updates: Updates,
+    arguments: Vec<String>,
     inbox: Inbox,
     outbox: Outbox,
     now: Mutex<Now>,
@@ -111,7 +118,7 @@ type Job = Box<dyn FnOnce() + Send>;
 impl App {
     /// Err says why it can't start, for the person to read.
     pub async fn start(options: Options) -> Result<Arc<Self>, String> {
-        let Options { port, data, folder, use_clipboard, pretend, menus, keys } = options;
+        let Options { port, data, folder, use_clipboard, pretend, menus, keys, tell, arguments } = options;
         let place = data.display().to_string();
         let unusable = |error: std::io::Error| format!("Phone Drop can't save its settings in {place}.\n\n{error}");
         std::fs::create_dir_all(data.join("tmp")).map_err(unusable)?;
@@ -123,6 +130,7 @@ impl App {
         let outbox = Outbox::open(&data).map_err(unusable)?;
 
         let places = Places::open(menus, &data.join("menus.txt"));
+        let updates = Updates::open(&data, tell);
 
         let (windows, jobs) = mpsc::channel::<Job>();
         std::thread::spawn(move || {
@@ -144,6 +152,8 @@ impl App {
             pretend,
             places,
             keys,
+            updates,
+            arguments,
             inbox,
             outbox,
             now: Mutex::new(now),
@@ -174,6 +184,8 @@ impl App {
     pub async fn serve(self: Arc<Self>) {
         let me = self.clone();
         host::when_network_changes(move || me.look_again.notify_one());
+        let me = self.clone();
+        tokio::spawn(async move { me.updates.watch().await });
         let settle = Duration::from_secs(20);
         let mut busy_until = Instant::now() + settle;
         loop {
@@ -235,6 +247,27 @@ impl App {
         let here = self.now().networks.clone();
         self.follow(here).await;
         self.look_again.notify_one();
+    }
+
+    /// Ends with this program quitting and the newer one taking its place.
+    async fn update(&self) -> Result<(), String> {
+        let done = async {
+            let program = self.updates.get().await?;
+            if std::fs::read_dir(self.data.join("tmp")).is_ok_and(|mut coming| coming.next().is_some()) {
+                return Err("Something is still coming in. Try again when it's there.".into());
+            }
+            let arguments = self.arguments.clone();
+            self.outbox.keep().map_err(|error| error.to_string())?;
+            let changed = spawn_blocking(move || host::change_to(&program, &arguments)).await;
+            changed.map_err(|error| error.to_string())?.map_err(|error| format!("It can't be put in place: {error}"))
+        };
+        let done: Result<(), String> = done.await;
+        if let Err(why) = &done {
+            log(format!("could not update: {why}"));
+            self.outbox.do_not_keep();
+            self.updates.finished();
+        }
+        done
     }
 
     // ----------------------------------------------------------------------- uploads
@@ -639,6 +672,7 @@ async fn state(State(app): Shared) -> Response {
         "code": code,
         "startsByItself": autostart::is_on(),
         "inMenus": app.places.is_on(),
+        "update": app.updates.for_page(),
         "keys": app.keys,
         "waiting": app.outbox.rows(),
         "items": app.inbox.rows(),
@@ -703,6 +737,15 @@ async fn act(State(app): Shared, UrlPath(action): UrlPath<String>) -> Answer {
             log("allowed through Windows Firewall");
             app.follow_now().await;
         }
+        "look-for-updates" => app.updates.look(true).await.map_err(|why| refuse(StatusCode::BAD_GATEWAY, why))?,
+        "update" => {
+            app.update().await.map_err(|why| refuse(StatusCode::CONFLICT, why))?;
+            // The page gets its answer first.
+            tokio::spawn(async {
+                sleep(Duration::from_millis(500)).await;
+                host::quit();
+            });
+        }
         _ => return Err(not_found()),
     }
     Ok("ok".into_response())
@@ -727,6 +770,7 @@ async fn act_on(State(app): Shared, UrlPath((action, id)): UrlPath<(String, Stri
             log("took a phone off the list");
         }
         "start-by-itself" => autostart::set(id == "on").map_err(failed)?,
+        "updates" => app.updates.set(id == "on").map_err(failed)?,
         "in-menus" => app.places.set(id == "on").map_err(failed)?,
         "unsend" => app.outbox.remove(&id),
         "send-again" => app.outbox.send_again(&id),

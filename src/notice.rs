@@ -1,4 +1,4 @@
-//! The small message in the corner after something was sent without the page.
+//! The small message in the corner: something was sent without the page, or there is a newer version.
 
 use std::path::Path;
 
@@ -13,13 +13,22 @@ const ICON: &[u8] = include_bytes!("../assets/icon_256.png");
 const ID: PCWSTR = w!("PhoneDrop");
 const ABOUT: PCWSTR = w!("Software\\Classes\\AppUserModelId\\PhoneDrop");
 
+/// A click on it opens the page, where the Update button is.
+pub fn newer(version: &str, page: &str, data: &Path) {
+    say(&format!("Phone Drop {version} is out"), "Click here to update.", page, data);
+}
+
 /// A click on it opens the page.
 pub fn show(told: &Told, page: &str, data: &Path) {
     let (title, text) = match told {
         Ok(what) => ("Ready for your phone", format!("{what}\nRun Phone Drop there and choose Get it.")),
         Err(why) => ("Not sent to your phone", why.clone()),
     };
-    if let Err(error) = try_to(title, &text, page, data) {
+    say(title, &text, page, data);
+}
+
+fn say(title: &str, text: &str, page: &str, data: &Path) {
+    if let Err(error) = try_to(title, text, page, data) {
         crate::journal::log(format!("could not show a message: {error}"));
     }
 }
