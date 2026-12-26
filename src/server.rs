@@ -56,6 +56,7 @@ const NOT_LINKED: &str = "This address doesn't work any more. Open Phone Drop on
 
 const LAPTOP_PAGE: &str = include_str!("../web/laptop.html");
 const PHONE_PAGE: &str = include_str!("../web/phone.html");
+const ICON: &[u8] = include_bytes!("../assets/icon_32.png");
 /// Signed, or a phone won't add them. See shortcuts/make.py.
 const SHORTCUT: &[u8] = include_bytes!("../shortcuts/Phone Drop.shortcut");
 /// Its iCloud link: one tap less than the file above, which is used while this is empty.
@@ -588,6 +589,7 @@ impl App {
     fn laptop_side(self: Arc<Self>) -> Router {
         Router::new()
             .route("/", get(async || Html(LAPTOP_PAGE)))
+            .route("/icon.png", get(async || ([(header::CONTENT_TYPE, "image/png")], ICON)))
             .route("/api/state", get(state))
             .route("/code.svg", get(code))
             .route("/file/{id}", get(picture_file))

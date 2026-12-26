@@ -20,6 +20,7 @@ page in a browser.
 | `src/firewall.rs`, `src/host.rs`, `src/autostart.rs`, `src/journal.rs` | Letting phones in; everything else that is Windows' own; the log |
 | `web/laptop.html`, `web/phone.html` | The two pages, built into the program |
 | `shortcuts/make.py` | Writes the Shortcut |
+| `assets/make_icons.py` | Makes the icons in every size from `logo.webp` |
 
 `--port`, `--data <folder>` and `--save-to <folder>` run a second copy for testing, with its own settings. It stays out of
 your menus and keys. Files given to `PhoneDrop.exe` are sent to the phone, and `--copied` sends what is on the clipboard.

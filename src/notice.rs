@@ -9,6 +9,7 @@ use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::send::Told;
 
+const ICON: &[u8] = include_bytes!("../assets/icon_256.png");
 const ID: PCWSTR = w!("PhoneDrop");
 const ABOUT: PCWSTR = w!("Software\\Classes\\AppUserModelId\\PhoneDrop");
 
@@ -25,8 +26,9 @@ pub fn show(told: &Told, page: &str, data: &Path) {
 
 fn try_to(title: &str, text: &str, page: &str, data: &Path) -> Result<()> {
     let icon = data.join("icon.png");
-    if !icon.exists() {
-        std::fs::write(&icon, include_bytes!("../assets/icon_256.png"))?;
+    // Again after an update that comes with a new one.
+    if std::fs::read(&icon).ok().as_deref() != Some(ICON) {
+        std::fs::write(&icon, ICON)?;
     }
     // Without these, Windows doesn't show messages from a program that wasn't installed.
     for (name, value) in [(w!("DisplayName"), "Phone Drop"), (w!("IconUri"), &*icon.to_string_lossy())] {

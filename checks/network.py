@@ -20,7 +20,8 @@ try:
     check("empty refused",a.send("")[0]==400); check("refused items not stored",len(a.items())==n)
     # what another device can and can't see
     r=a.req("GET","/",addr=PHONE); check("front door shows no key",r[0]==200 and a.key.encode() not in r[1])
-    for path in ("/api/state","/code.svg","/file/"+i["id"],"/api/items",f"/{a.key}/api/state",f"/{a.key}/file/{i['id']}"):
+    r=a.req("GET","/icon.png"); check("the page has its icon",r[0]==200 and r[1].startswith(b"\x89PNG") and r[2]["Content-Type"]=="image/png",r[0])
+    for path in ("/icon.png","/api/state","/code.svg","/file/"+i["id"],"/api/items",f"/{a.key}/api/state",f"/{a.key}/file/{i['id']}"):
         for host in (None,"localhost"): r=a.req("GET",path,addr=PHONE,host=host); check("phone side has no "+path,r[0] in(403,404) and a.key.encode() not in r[1],r[:2])
     check("phone side can't approve or unlink",all(a.req("POST","/api/"+x,h={"X-Phone-Drop":"1"},addr=PHONE)[0] in(403,404) for x in("approve/test","unlink/"+a.state()["phones"][0]["id"])) and len(a.state()["phones"])==1)
     r=a.req("POST","/send/abcdefghjk",b"x",addr=PHONE); check("a Shortcut with an old address says what to do",r[0]==404 and b"scan its code to get a new one" in r[1],r[:2])
