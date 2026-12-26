@@ -1,8 +1,7 @@
-The first version.
+- **New icon**, next to the clock, in the menus, in messages and in the browser tab.
 
-- **Phone to laptop:** what you copied, screenshots, and photos, videos and files from the Share menu.
-- **Laptop to phone:** press Win + Alt + P to send what you copied, right-click a file, or use the page.
-- **Set up in three taps:** scan a code, add the Shortcut, link your phone.
+New here? Download `PhoneDrop.exe`, put it somewhere it can stay, and open it. Windows may say that it doesn't know the
+publisher: click **More info > Run anyway**. For Windows 11 and 10.
 
-For Windows 11 and 10. Download `PhoneDrop.exe`, put it somewhere it can stay, and open it. Windows may say that it doesn't
-know the publisher: click **More info > Run anyway**.
+Already have it? Right-click its icon near the clock, choose **Quit**, replace the file with this one, and open it. Your phone
+stays linked.

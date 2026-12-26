@@ -52,8 +52,8 @@ the laptop's answer says what to do and each **If** only asks whether there is a
 Set the version in `Cargo.toml`, say what is new in `docs/whats-new.md`, and commit. Then mark it and send it:
 
 ```powershell
-git tag v0.1.0
-git push origin main v0.1.0
+git tag v0.1.1
+git push origin main v0.1.1
 ```
 
 GitHub builds the program and puts it on the download page.
