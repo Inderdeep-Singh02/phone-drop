@@ -1,0 +1,98 @@
+<img src="assets/icon_256.png" width="88" align="right" alt="">
+
+# Phone Drop
+
+Copy something on your iPhone and paste it on your Windows laptop. Or the other way round. Text, screenshots, photos,
+videos and files.
+
+![Phone Drop on a laptop and on an iPhone, with a few things sent each way](docs/hero.webp)
+
+- **Nothing to install on the phone.** It uses the Shortcuts app that every iPhone already has.
+- **Lands where you want it:** text on the clipboard, photos in Photos, files in Downloads or in the Files app.
+- **No address to remember.** On the laptop, press **Win + Alt + P** to send what you copied, or right-click a file.
+- **Private:** it works over your own Wi-Fi, your phone's hotspot or the USB cable. No account, no cloud.
+- **Light:** one small program that uses next to nothing while it waits near the clock.
+
+**[Download for Windows](https://github.com/Inderdeep-Singh02/phone-drop/releases/latest)**
+
+## Set up
+
+You need Windows 11 or 10, and an iPhone or iPad.
+
+![The code on the laptop, and the three steps on the phone](docs/setup.webp)
+
+1. Put `PhoneDrop.exe` somewhere it can stay, and open it. Windows may say that it doesn't know the publisher: click
+   **More info > Run anyway**. Its page opens in your browser.
+2. Click **Use on** with your network's name. Windows asks for permission once.
+3. Scan the code with your phone's camera. On the page that opens, tap **Add Phone Drop**, **Link this phone** and
+   **Run Phone Drop**.
+
+The first few times, your phone asks for permission. Choose **Always Allow**.
+
+If a friend gave you the Shortcut, just run it: it scans the code itself.
+
+## Phone to laptop
+
+- **Something you copied:** run **Phone Drop**, then paste on the laptop.
+- **Photos and files:** select them and choose **Share > Phone Drop**. They land in Downloads.
+- **A screenshot:** run **Phone Drop** within two minutes of taking it. On newer iPhones, save it first with the
+  checkmark. Run it again to send what you copied instead.
+
+To run it quickly, add it to the Home Screen, the Control Center, or **Settings > Accessibility > Touch > Back Tap**.
+
+## Laptop to phone
+
+Send it from the laptop, whichever way is closest:
+
+| | |
+| --- | --- |
+| **Something you copied** | Press **Win + Alt + P**. Works for text, pictures, and files copied in Explorer. |
+| **A file** | Right-click it, then **Show more options > Send to > Phone Drop**. On Windows 10, right-click and **Send to**. |
+| **Several things, or something to type** | Open Phone Drop from the Start menu or its icon near the clock. Drop files on the page or type there. |
+
+Then run **Phone Drop** on your phone and choose **Get it**. Text is copied, photos and videos go to Photos, and files go
+to the Files app, under **On My iPhone > Phone Drop**. Things wait for an hour.
+
+If another program already uses Win + Alt + P, Phone Drop takes **Ctrl + Alt + Shift + P**. A right-click on the icon near
+the clock shows which one you have.
+
+## Other phones
+
+The page behind the code does both directions too, in any phone's browser, also on Android. Photos you save from it go to
+Photos, and other files to your browser's downloads. It also shows how to make your own Shortcuts.
+
+## Is it safe?
+
+- It only listens on networks you approved. On any other network it is off.
+- The code links one phone, once, within 10 minutes. A photo of it is no use to anyone afterwards.
+- Each phone gets an address of its own. With it, a phone can send things and collect what is waiting. It can't look at
+  your files or at what was sent before.
+- **Settings** lists the linked phones and when each was last here. **Remove** shuts one out at once. Don't share a
+  Shortcut that you made with your own address in it.
+- Documents and programs that arrive are marked as coming from elsewhere, like a browser's downloads, so Windows warns
+  before running one.
+- **It is not encrypted on the way**, so only approve networks you trust, like your home Wi-Fi or your own hotspot, and
+  only send while you're on one.
+- The program itself never uses the internet. Your phone gets the Shortcut from Apple's iCloud.
+
+## If something doesn't work
+
+| Problem | Try |
+| --- | --- |
+| The phone can't find the laptop | Check that both are on the same network and that it's approved. Some guest and office networks keep devices apart. |
+| "This address doesn't work any more" | On the laptop, choose **Settings > Show code** and scan it. In a Shortcut you made, paste the new address from the page that opens. |
+| "Could not find the shortcut" | It was added under another name, such as **Phone Drop 2**. In **Shortcuts**, touch and hold it, choose **Rename**, and call it **Phone Drop**. |
+| It gets stuck at the top of the screen with a stop button | Your phone is waiting for your permission. Run it in the **Shortcuts** app and choose **Always Allow**. It asks once for text, once for photos and once for files. |
+| "This shortcut can't access notifications" | On the phone, choose **Settings > Notifications > Shortcuts** and allow them. |
+| It asks to link every time | Leave **Laptop address.txt** where it is, in the Files app under **On My iPhone > Phone Drop**. |
+| Photos arrive as .heic | Install the free **HEIF Image Extensions** from the Microsoft Store. |
+
+## Remove
+
+In **Settings**, untick **Start with Windows** and **Show in the Start menu and under Send to**. Then right-click the icon near
+the clock, choose **Quit**, and delete `PhoneDrop.exe`. Its list and settings are in `%LOCALAPPDATA%\PhoneDrop`, and its
+firewall rule is called **Phone Drop app**.
+
+## More
+
+[How it's built, and how to build it yourself](docs/developing.md) · [MIT licence](LICENSE)

@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phone Drop</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f5f5f3; --card: #fff; --ink: #1c1c1a; --soft: #6a6a65; --line: #deded9; --accent: #1f6f54; --on: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #171817; --card: #212322; --ink: #ecece8; --soft: #a0a29d; --line: #353836; --accent: #7cc7a8; --on: #10241c; } }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.45 -apple-system, system-ui, sans-serif; }
+  main { max-width: 480px; margin: 0 auto; padding: 28px 18px 48px; }
+  h1 { font-size: 26px; margin: 0 0 18px; overflow-wrap: anywhere; }
+  h2 { font-size: 19px; margin: 26px 0 10px; }
+  p { margin: 0 0 14px; }
+  .soft { color: var(--soft); font-size: 15px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 12px; }
+  .card b { display: block; margin-bottom: 2px; overflow-wrap: anywhere; }
+  .card pre { font: inherit; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
+  .card img { display: block; max-width: 100%; border-radius: 8px; margin: 10px 0 8px; }
+  .button { display: block; width: 100%; font: inherit; text-align: center; text-decoration: none; background: var(--accent); color: var(--on); font-weight: 600; border: 1px solid var(--accent); border-radius: 12px; padding: 12px; margin-top: 12px; cursor: pointer; }
+  .button.plain { background: none; color: var(--ink); border-color: var(--line); }
+  .button:disabled { opacity: .5; }
+  .button:focus-visible, textarea:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+  textarea { width: 100%; min-height: 76px; resize: vertical; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: block; }
+  ol { margin: 10px 0 0; padding-left: 22px; font-size: 15px; } li { margin-bottom: 6px; } .card li b { display: inline; }
+  summary { cursor: pointer; margin-top: 14px; font-size: 15px; }
+  .off { position: fixed; left: 0; top: 0; width: 1px; height: 1px; min-height: 0; opacity: 0; padding: 0; border: 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>{{name}}</h1>
+  <p id="news" class="card" role="status" hidden></p>
+
+  <h2 style="margin-top:0">From the laptop</h2>
+  <div id="waiting"></div>
+
+  <h2>To the laptop</h2>
+  <div class="card">
+    <textarea id="text" placeholder="Paste or type text" aria-label="Text to send"></textarea>
+    <button class="button" id="send">Send text</button>
+    <button class="button plain" id="pick">Choose photos or files</button>
+    <input type="file" id="files" multiple hidden>
+  </div>
+
+  <section id="shortcut" hidden>
+    <h2>Faster: the Shortcut</h2>
+    <p class="soft">Send from the Share menu, or with one tap. You set it up once, on iPhone or iPad.</p>
+    <div class="card"><b>1. Add the Shortcut</b><span class="soft" id="how">Tap Add Shortcut, then come back to this page.</span>
+      <a class="button" id="add" href="{{add}}">Add Phone Drop</a></div>
+    <div class="card"><b>2. Link it to this laptop</b><span class="soft">If your phone asks to connect or to save, choose Allow.<span id="renamed" hidden><br><br>"Couldn't find the shortcut"? Then it was added as Phone Drop 2 or similar. In Shortcuts, touch and hold it, tap Rename, and call it Phone Drop.</span></span>
+      <a class="button" href="{{link}}">Link this phone</a></div>
+    <div class="card"><b>3. Try it once</b><span class="soft">Copy something first. When your phone asks, choose Always Allow. It asks again with your first photo and your first file.<br><br>Do the first ones here or in the Shortcuts app. Started anywhere else, Phone Drop can get stuck waiting for your answer.</span>
+      <a class="button" href="shortcuts://run-shortcut?name=Phone%20Drop">Run Phone Drop</a></div>
+  </section>
+
+  <details id="own"><summary>Make your own Shortcuts instead</summary>
+    <p class="soft" style="margin-top:14px">On iPhone or iPad. You make them once, and each needs its address from here. The addresses are only for this phone, so don't share them.</p>
+    <div class="card"><b>From Laptop</b><span class="soft">Copies the text and saves the files that are waiting.</span>
+      <button class="button" data-copy="get">Copy its address</button>
+      <details><summary>How to make it</summary><ol>
+        <li>In <b>Shortcuts</b>, tap <b>+</b> and name it <b>From Laptop</b>.</li>
+        <li>Add <b>Get Contents of URL</b> and paste the address.</li>
+        <li>Add <b>Get Dictionary Value</b>. Key: <b>text</b>.</li>
+        <li>Add <b>If</b>: Dictionary Value <b>has any value</b>.</li>
+        <li>Inside it, add <b>Copy to Clipboard</b> with Dictionary Value. Delete <b>Otherwise</b>.</li>
+        <li>Below <b>End If</b>, add <b>Get Dictionary Value</b> again. Key: <b>files</b>, in: the <b>Contents of URL</b> from the top.</li>
+        <li>Add <b>Repeat with Each</b> with that new Dictionary Value.</li>
+        <li>Inside it, add <b>Get Contents of URL</b> with <b>Repeat Item</b>.</li>
+        <li>Below that, still inside, add <b>Save File</b>. Turn off <b>Ask Where to Save</b> to have everything land in one folder.</li>
+      </ol></details></div>
+    <div class="card"><b>To Laptop</b><span class="soft">Sends what you copied, or what you share.</span>
+      <button class="button" data-copy="send">Copy its address</button>
+      <details><summary>How to make it</summary><ol>
+        <li>In <b>Shortcuts</b>, tap <b>+</b> and name it <b>To Laptop</b>.</li>
+        <li>Tap <b>ⓘ</b> and turn on <b>Show in Share Sheet</b>. In the block that appears, set <b>If there's no input</b> to <b>Get Clipboard</b>.</li>
+        <li>Add <b>Repeat with Each</b> with <b>Shortcut Input</b>.</li>
+        <li>Inside it, add <b>Get Contents of URL</b> and paste the address. Tap the arrow, then choose Method <b>POST</b> and Request Body <b>Form</b>.</li>
+        <li>Add a <b>Text</b> field: key <b>text</b>, value <b>Repeat Item</b>.</li>
+        <li>Add a <b>File</b> field: key <b>file</b>, value <b>Repeat Item</b>.</li>
+        <li>Below <b>End Repeat</b>, add <b>Show Notification</b> with <b>Repeat Results</b>.</li>
+      </ol></details></div>
+  </details>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e9).toFixed(1) + ' GB';
+let shown = null, off = false;
+
+function say(text) { $('news').textContent = text || ''; $('news').hidden = !text; }
+const done = async id => { await fetch('done/' + id, { method: 'POST' }).catch(() => {}); refresh(); };
+
+// The newer way to copy needs https, which a laptop at home doesn't have.
+function copy(text) {
+  const box = el('textarea', { className: 'off', value: text, readOnly: true });
+  document.body.append(box);
+  box.select();
+  box.setSelectionRange(0, text.length);
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch { }
+  box.remove();
+  return copied;
+}
+
+function item(it) {
+  if (it.kind === 'text') return el('div', { className: 'card' }, el('pre', { textContent: it.name }),
+    el('button', { className: 'button', textContent: 'Copy', onclick: () => {
+      if (!copy(it.name)) return say('Your browser didn\'t allow that. Touch and hold the text to copy it.');
+      say('Copied.');
+      done(it.id);
+    } }));
+  const address = 'waiting/' + it.id + '/' + encodeURIComponent(it.name);
+  const card = el('div', { className: 'card' }, el('b', { textContent: it.name }), el('span', { className: 'soft', textContent: size(it.size) }));
+  if (it.picture) card.append(el('img', { src: address + '?look', alt: it.name }),
+    el('span', { className: 'soft', textContent: 'Touch and hold the photo to save it.' }),
+    el('button', { className: 'button plain', textContent: 'Done', onclick: () => done(it.id) }));
+  else card.append(el('a', { className: 'button', href: address, textContent: 'Download' }));
+  return card;
+}
+
+async function refresh() {
+  let items;
+  try {
+    const res = await fetch('box');
+    if (!res.ok) { off = true; return say(await res.text()); }
+    items = await res.json();
+  } catch { off = true; return say('Can\'t reach the laptop. Is it on, and on the same network?'); }
+  if (off) { off = false; say(''); }
+  const now = JSON.stringify(items);
+  if (now === shown) return;
+  shown = now;
+  $('waiting').replaceChildren(...items.length ? items.map(item)
+    : [el('p', { className: 'soft', textContent: 'Nothing is waiting. Add something on the laptop, under Send to phone.' })]);
+}
+
+async function send(name, value) {
+  const form = new FormData();
+  form.append(name, value);
+  const res = await fetch('send', { method: 'POST', body: form }).catch(() => null);
+  say(res ? await res.text() : 'Not sent. Can\'t reach the laptop.');
+  return !!res && res.ok;
+}
+async function busy(work) {
+  $('send').disabled = $('pick').disabled = true;
+  await work();
+  $('send').disabled = $('pick').disabled = false;
+}
+$('send').onclick = () => { const text = $('text').value; if (text.trim()) busy(async () => { if (await send('text', text)) $('text').value = ''; }); };
+$('pick').onclick = () => $('files').click();
+$('files').onchange = e => busy(async () => {
+  const files = [...e.target.files];
+  for (const [at, file] of files.entries()) {
+    say(files.length > 1 ? `Sending ${at + 1} of ${files.length}…` : 'Sending…');
+    if (!await send('file', file)) break;
+    if (files.length > 1 && at === files.length - 1) say(files.length + ' files are in Downloads.');
+  }
+  e.target.value = '';
+});
+$('shortcut').hidden = !$('add').getAttribute('href');
+$('own').open = $('shortcut').hidden;
+if (!$('add').getAttribute('href').startsWith('https:')) { // the file: Safari numbers it when there is an older one
+  $('how').textContent = 'Tap Download, open it from Safari\'s downloads, and tap Add Shortcut. Then come back here.';
+  $('renamed').hidden = false;
+}
+for (const b of document.querySelectorAll('[data-copy]')) b.onclick = () => {
+  const address = '{{address}}' + b.dataset.copy;
+  if (!copy(address)) return prompt('Copy this address:', address);
+  b.textContent = 'Copied';
+  setTimeout(() => b.textContent = 'Copy its address', 1500);
+};
+
+let timer;
+const watch = () => { clearInterval(timer); if (!document.hidden) { refresh(); timer = setInterval(refresh, 3000); } };
+document.addEventListener('visibilitychange', watch);
+watch();
+</script>
+</body>
+</html>

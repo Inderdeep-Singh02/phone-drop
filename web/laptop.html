@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phone Drop</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f5f5f3; --card: #fff; --ink: #1c1c1a; --soft: #6a6a65; --line: #deded9; --accent: #1f6f54; --on: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #171817; --card: #212322; --ink: #ecece8; --soft: #a0a29d; --line: #353836; --accent: #7cc7a8; --on: #10241c; } }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 0 16px 60px; }
+  .top { position: sticky; top: 0; z-index: 1; background: var(--bg); margin: 0 -16px 8px; padding: 18px 16px 10px; }
+  header { display: flex; align-items: center; gap: 8px; }
+  #trouble { margin: 8px 0 0; }
+  h1 { font-size: 22px; margin: 0 auto 0 0; }
+  h2 { font-size: 16px; margin: 0 0 10px; }
+  section { margin-bottom: 28px; }
+  button { font: inherit; font-size: 14px; color: var(--ink); background: none; border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+  button:hover, button[aria-expanded=true] { border-color: var(--accent); }
+  button.main { background: var(--accent); border-color: var(--accent); color: var(--on); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  button:focus-visible, summary:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 12px; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .grow { margin-right: auto; overflow-wrap: anywhere; min-width: 0; }
+  .soft { color: var(--soft); font-size: 13px; }
+  #hint { flex: 1; }
+  .step { display: flex; gap: 14px; align-items: flex-start; padding: 10px 0; }
+  .step + .step { border-top: 1px solid var(--line); }
+  .step > div { flex: 1; min-width: 0; }
+  .number { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--line); display: grid; place-items: center; font-size: 13px; font-weight: 600; }
+  .done .number { background: var(--accent); border-color: var(--accent); color: var(--on); }
+  .code { width: 200px; height: 200px; border-radius: 8px; margin-top: 10px; display: block; background: #fff; }
+  textarea { width: 100%; min-height: 76px; resize: vertical; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 9px 11px; margin-bottom: 10px; display: block; }
+  .over { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+  pre { font: inherit; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; }
+  pre.short { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+  .item { display: flex; align-items: center; gap: 8px 12px; padding: 10px 0; flex-wrap: wrap; }
+  .item + .item { border-top: 1px solid var(--line); }
+  .item .what { flex: 1 1 240px; min-width: 0; }
+  .item .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item .row { flex: none; }
+  .sign { flex: none; width: 48px; height: 48px; border-radius: 6px; border: 1px solid var(--line); overflow: hidden; display: grid; place-items: center; font-size: 11px; font-weight: 600; color: var(--soft); }
+  .sign img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  #list { padding: 4px 16px; }
+  #more { width: 100%; margin: 6px 0 10px; }
+  #settings > :first-child { margin-top: 0; }
+  .line { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+  .line .grow { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #trouble { color: #b3261e; } @media (prefers-color-scheme: dark) { #trouble { color: #ffb4ab; } }
+  summary { cursor: pointer; }
+  label { cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <header><h1>Phone Drop</h1><button id="folder">Open Downloads</button><button id="open-settings" aria-expanded="false" aria-controls="settings">Settings</button></header>
+    <p id="trouble" role="alert" hidden></p>
+  </div>
+
+  <section class="card" id="settings" aria-label="Settings" hidden>
+    <p><label><input type="checkbox" id="start"> Start with Windows</label><br>
+      <label><input type="checkbox" id="menus"> Show in the Start menu and under Send to</label></p>
+    <div id="networks"></div>
+    <div id="phones"></div>
+    <div class="line"><span class="grow">Link another phone</span><button id="show-code">Show code</button></div>
+  </section>
+
+  <section id="setup" class="card" hidden>
+    <h2>Set up</h2>
+    <div class="step" id="step1"><span class="number">1</span><div><b>Turn it on for this network</b>
+      <div class="soft" id="about-on">Only on your home Wi-Fi or your own hotspot. Windows asks for permission once.</div>
+      <div id="here"></div>
+      <label class="soft" id="too-row" style="display:block;margin-top:10px"><input type="checkbox" id="too" checked> Start with Windows</label></div></div>
+    <div class="step" id="step2"><span class="number">2</span><div><b>Scan this with your phone's camera</b>
+      <div class="soft">The code works for one phone, for 10 minutes.</div>
+      <img class="code" id="code" alt="Code to scan" hidden></div></div>
+  </section>
+
+  <section id="send">
+    <h2>Send to phone</h2>
+    <div class="card" id="box">
+      <textarea id="text" placeholder="Type or paste text, or drop files here" aria-label="Text to send"></textarea>
+      <div class="row"><span class="soft grow" id="hint"></span>
+        <button id="pick">Choose files</button><button class="main" id="add">Send</button></div>
+      <input type="file" id="files" multiple hidden>
+      <div id="waiting" style="margin-top:12px"></div>
+      <p class="soft" id="faster" style="margin:0" hidden></p>
+    </div>
+  </section>
+
+  <section>
+    <h2>From phone</h2>
+    <div class="card" id="list"><div id="items"></div><button id="more" hidden></button></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+const clock = at => new Date(at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const day = at => new Date(at * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e9).toFixed(1) + ' GB';
+let shown = {}, wantCode = false, busy = false, blocked = false, codeFor = null, phones = null, off = false, all = false;
+const NEWEST = 5, opened = new Set();
+
+function trouble(text) { $('trouble').textContent = text || ''; $('trouble').hidden = !text; }
+
+async function act(action, body) {
+  const res = await fetch('/api/' + action, { method: 'POST', headers: { 'X-Phone-Drop': '1' }, body }).catch(() => null);
+  trouble(!res ? 'Phone Drop is not running.' : res.ok ? '' : await res.text());
+  await refresh();
+  return !!res && res.ok;
+}
+async function flash(button, action, done) {
+  if (!await act(action)) return;
+  const old = button.textContent;
+  button.textContent = done;
+  setTimeout(() => button.textContent = old, 1200);
+}
+const button = (text, click, more = {}) => el('button', { textContent: text, onclick: e => click(e.currentTarget), ...more });
+
+// Only redraws a part when it changed, so nothing jumps or loses focus.
+function draw(id, data, make) {
+  const now = JSON.stringify(data);
+  if (shown[id] === now) return;
+  shown[id] = now;
+  $(id).replaceChildren(...make(data));
+}
+
+function received(item) {
+  const text = item.kind === 'text', what = el('div', { className: 'what' }), row = el('div', { className: 'row' });
+  const about = el('div', { className: 'soft', textContent: day(item.at) + (item.missing ? ' · moved or deleted' : text ? '' : ' · ' + size(item.size)) });
+  let sign = '';
+  if (text) {
+    const words = el('pre', { textContent: item.text, className: opened.has(item.id) ? '' : 'short' });
+    what.append(words, about);
+    if (item.text.length > 200 || item.text.split('\n').length > 3) row.append(button(opened.has(item.id) ? 'Less' : 'More', b => {
+      const open = !words.classList.toggle('short');
+      opened[open ? 'add' : 'delete'](item.id);
+      b.textContent = open ? 'Less' : 'More';
+    }));
+  } else {
+    what.append(el('div', { className: 'name', textContent: item.name, title: item.name }), about);
+    sign = item.kind === 'image' && !item.missing
+      ? el('a', { className: 'sign', href: '/file/' + item.id, target: '_blank', title: 'See it in full' }, el('img', { src: '/file/' + item.id, alt: item.name, loading: 'lazy' }))
+      : el('span', { className: 'sign', textContent: (/\.([^.]{1,4})$/.exec(item.name)?.[1] || 'file').toUpperCase(), ariaHidden: 'true' });
+  }
+  if (!text && !item.missing) row.append(button('Show in folder', b => flash(b, 'show/' + item.id, 'Opened')));
+  if (!item.missing) row.append(button('Copy', b => flash(b, 'copy/' + item.id, 'Copied')));
+  row.append(text ? button('Delete', () => confirm('Delete this text? It cannot be undone.') && act('remove/' + item.id))
+    : button('Remove', () => act('remove/' + item.id), { title: 'Takes it off this list. The file stays where it is.' }));
+  return el('article', { className: 'item' }, sign, what, row);
+}
+
+function waits(item) {
+  const about = item.collected ? 'Collected ' + clock(item.collected) : 'Waiting';
+  return el('div', { className: 'line' },
+    el('span', { className: 'grow', textContent: item.name, title: item.kind === 'text' ? '' : item.name }),
+    el('span', { className: 'soft', textContent: item.kind === 'text' ? about : size(item.size) + ' · ' + about }),
+    ...(item.collected ? [button('Send again', () => act('send-again/' + item.id))] : []),
+    button('Remove', () => act('unsend/' + item.id)));
+}
+
+const network = n => el('div', { className: 'line' },
+  el('span', { className: 'grow', textContent: n.name + (n.here ? '' : ' (not here now)') }),
+  n.approved ? button('Stop using', () => act('disapprove/' + encodeURIComponent(n.id)))
+    : button('Approve', () => act('approve/' + encodeURIComponent(n.id))));
+
+const phone = p => el('div', { className: 'line' },
+  el('span', { className: 'grow', textContent: p.name }),
+  el('span', { className: 'soft', textContent: 'Last here ' + day(p.used), title: 'Linked ' + day(p.linked) }),
+  button('Remove', () => confirm('This phone can no longer send or get anything until you link it again. Continue?') && act('unlink/' + p.id)));
+
+// One click does everything that is needed on this side.
+async function turnOn(id) {
+  const too = !$('too-row').hidden && $('too').checked;
+  busy = true;
+  if (await act('approve/' + encodeURIComponent(id)) && (!too || await act('start-by-itself/on')) && blocked) await act('allow-phones');
+  busy = false;
+  refresh();
+}
+async function allow() { busy = true; refresh(); await act('allow-phones'); busy = false; refresh(); }
+function setUp({ networks, blocked, none, busy }) {
+  const row = (text, click) => el('p', { style: 'margin:10px 0 0' }, button(text, click, { className: 'main', disabled: busy }));
+  if (none) return [el('p', { className: 'soft', textContent: 'The laptop is not on any network right now.' })];
+  return blocked ? [row('Allow in Windows Firewall', allow)] : networks.map(n => row('Use on ' + n.name, () => turnOn(n.id)));
+}
+
+const faster = ({ keys, menus }) => ['Without this page: copy text, a picture or files and ',
+  ...(keys ? ['press ', el('b', { textContent: keys }), '.'] : ['right-click the icon near the clock.']),
+  ...(menus ? [' Or right-click a file and choose ', el('b', { textContent: 'Show more options > Send to > Phone Drop' }), '.'] : [])];
+
+async function refresh() {
+  let now;
+  try { now = await (await fetch('/api/state')).json(); }
+  catch { off = true; return trouble('Phone Drop is not running.'); }
+  if (off) { off = false; trouble(''); }
+  const here = now.networks.filter(n => n.here), approved = here.some(n => n.approved), usable = approved && !now.blocked;
+  const linked = now.phones.length > 0;
+  if (phones !== null && now.phones.length > phones) wantCode = false; // the one the code was for
+  phones = now.phones.length;
+  $('setup').hidden = usable && linked && !wantCode;
+  blocked = now.blocked;
+  $('step1').classList.toggle('done', usable);
+  $('step2').classList.toggle('done', linked);
+  $('about-on').hidden = usable;
+  $('too-row').hidden = now.networks.some(n => n.approved);
+  const show = usable && !$('setup').hidden;
+  if (show && ($('code').hidden || codeFor !== now.code)) $('code').src = '/code.svg?' + (codeFor = now.code);
+  $('code').hidden = !show;
+  draw('here', { networks: approved ? [] : here, blocked: approved && blocked, none: !here.length, busy }, setUp);
+  draw('networks', now.networks, list => list.map(network));
+  draw('phones', now.phones, list => list.map(phone));
+  $('hint').textContent = 'Then run Phone Drop on your phone.';
+  draw('faster', { keys: now.keys, menus: now.inMenus }, faster);
+  $('faster').hidden = now.waiting.length > 0;
+  draw('waiting', now.waiting, list => list.map(waits));
+  draw('items', all ? now.items : now.items.slice(0, NEWEST), list => list.length ? list.map(received)
+    : [el('p', { className: 'soft', textContent: 'Nothing yet. What you send from your phone shows up here.' })]);
+  $('more').hidden = now.items.length <= NEWEST;
+  $('more').textContent = all ? 'Show only the newest' : `Show all ${now.items.length}`;
+  $('start').checked = now.startsByItself;
+  $('menus').checked = now.inMenus;
+}
+
+async function sendFiles(files) {
+  for (const file of files) {
+    $('add').disabled = $('pick').disabled = true;
+    $('add').textContent = 'Adding…';
+    const ok = await act('send/file/' + encodeURIComponent(file.name), file);
+    $('add').disabled = $('pick').disabled = false;
+    $('add').textContent = 'Send';
+    if (!ok) break;
+  }
+}
+
+$('add').onclick = async () => { const text = $('text').value; if (text.trim() && await act('send/text', text)) $('text').value = ''; $('text').focus(); };
+$('text').onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('add').click(); };
+$('text').onpaste = e => { const files = [...e.clipboardData.files]; if (files.length) { e.preventDefault(); sendFiles(files); } };
+$('pick').onclick = () => $('files').click();
+$('files').onchange = async e => { await sendFiles([...e.target.files]); e.target.value = ''; };
+// Dropping anywhere works, so a near miss doesn't open the file instead.
+let inside = 0;
+const hasFiles = e => [...e.dataTransfer.types].includes('Files');
+addEventListener('dragenter', e => { if (hasFiles(e)) { inside++; $('box').classList.add('over'); } });
+addEventListener('dragleave', e => { if (hasFiles(e) && --inside <= 0) { inside = 0; $('box').classList.remove('over'); } });
+addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+addEventListener('drop', e => {
+  inside = 0; $('box').classList.remove('over');
+  if (e.dataTransfer.files.length) { e.preventDefault(); sendFiles([...e.dataTransfer.files]); }
+});
+$('folder').onclick = () => act('folder');
+$('start').onchange = e => act('start-by-itself/' + (e.target.checked ? 'on' : 'off'));
+function settings(open) { $('settings').hidden = !open; $('open-settings').ariaExpanded = open; if (open) scrollTo({ top: 0 }); }
+$('open-settings').onclick = () => settings($('settings').hidden);
+$('menus').onchange = e => act('in-menus/' + (e.target.checked ? 'on' : 'off'));
+$('show-code').onclick = async () => { wantCode = true; settings(false); await refresh(); scrollTo({ top: 0 }); };
+$('more').onclick = () => { all = !all; refresh(); };
+// Nothing is asked for while nobody is looking.
+let timer;
+const watch = () => { clearInterval(timer); if (!document.hidden) { refresh(); timer = setInterval(refresh, 2000); } };
+document.addEventListener('visibilitychange', watch);
+watch();
+</script>
+</body>
+</html>
