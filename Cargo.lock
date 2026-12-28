@@ -874,7 +874,6 @@ dependencies = [
  "memchr",
  "memmap2",
  "percent-encoding",
- "png",
  "qrcodegen",
  "serde",
  "serde_json",

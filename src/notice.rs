@@ -27,7 +27,7 @@ pub fn show(told: &Told, page: &str, data: &Path) {
     say(title, &text, page, data);
 }
 
-fn say(title: &str, text: &str, page: &str, data: &Path) {
+pub fn say(title: &str, text: &str, page: &str, data: &Path) {
     if let Err(error) = try_to(title, text, page, data) {
         crate::journal::log(format!("could not show a message: {error}"));
     }
