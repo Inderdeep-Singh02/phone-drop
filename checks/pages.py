@@ -3,7 +3,7 @@ import common as c, io, json, os, pathlib, shutil, subprocess, sys, tempfile, ti
 from browser import Browser
 from common import check, pic, PHONE
 LOOK=pathlib.Path(sys.argv[1]) if len(sys.argv)>1 else None  # a folder for pictures of the pages, to look at
-real=c.downloads(); a=c.App(8791,"--no-clipboard"); mine=pathlib.Path(tempfile.mkdtemp(prefix="phonedrop_pages_")); b=p=None; rows=lambda: a.state()["waiting"]; clear=lambda: [a.page("unsend/"+x["id"]) for x in rows()]
+real=c.downloads(); a=c.App(8784,"--no-clipboard"); mine=pathlib.Path(tempfile.mkdtemp(prefix="phonedrop_pages_")); b=p=None; rows=lambda: a.state()["waiting"]; clear=lambda: [a.page("unsend/"+x["id"]) for x in rows()]
 WATCH="window.seen=[]; new MutationObserver(()=>seen.push(document.querySelector('%s').textContent)).observe(document.querySelector('%s'),{childList:true,characterData:true,subtree:true})"
 def look(who,name):
     if LOOK: time.sleep(.3); who.picture(LOOK/f"{name}.png")
