@@ -141,8 +141,7 @@ impl Outbox {
         let whole = {
             let mut items = self.items.lock().unwrap();
             let Some(item) = items.iter_mut().find(|item| item.id == id) else { return };
-            item.had.push(part);
-            item.had.sort_by_key(|part| part.start);
+            item.had.insert(item.had.partition_point(|had| had.start < part.start), part);
             item.had.iter().fold(0, |end, part| if part.start <= end { end.max(part.end) } else { end }) >= item.size
         };
         if whole {

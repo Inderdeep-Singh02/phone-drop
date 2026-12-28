@@ -126,10 +126,13 @@ fn last_of(name: &str) -> &str {
 /// back to where they are.
 fn inside(top: &Path, name: &str) -> (Vec<Entry>, Vec<Left>) {
     let changed = |about: &Metadata| host::local_time_of(host::seconds(about.last_write_time()));
-    let (mut entries, mut without) = (Vec::new(), Vec::new());
+    let (mut entries, mut without, mut size) = (Vec::new(), Vec::new(), 0);
     let when = top.metadata().map_or_else(|_| host::local_time(), |about| changed(&about));
     let mut folders = vec![(top.to_path_buf(), name.to_string(), when)];
-    while let Some((folder, name, when)) = folders.pop() {
+    // No need to look through a whole disk to know that it is too large.
+    while size <= LARGEST
+        && let Some((folder, name, when)) = folders.pop()
+    {
         let found = match std::fs::read_dir(&folder) {
             Ok(found) => found,
             Err(error) => {
@@ -148,7 +151,10 @@ fn inside(top: &Path, name: &str) -> (Vec<Entry>, Vec<Left>) {
             let about = if about.is_symlink() { path.metadata().ok().filter(Metadata::is_file) } else { Some(about) };
             match about {
                 Some(about) if about.is_dir() => folders.push((path, name, changed(&about))),
-                Some(about) => entries.push(Entry { name, path: Some(path), size: about.len(), sum: None, changed: changed(&about) }),
+                Some(about) => {
+                    size += about.len();
+                    entries.push(Entry { name, path: Some(path), size: about.len(), sum: None, changed: changed(&about) });
+                }
                 None => without.push(Left(last_of(&name).into(), format!("{} is a link to another folder.", last_of(&name)))),
             }
         }
@@ -225,5 +231,62 @@ pub fn copied(port: u16, space: &Path) -> Told {
             sent.map(|Sent { to, .. }| "The picture you copied".to_string() + &to.map(|phone| format!(", for {phone}")).unwrap_or_default())
         }
         Copied::Nothing => Err("Copy text, a picture or files first.".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use super::*;
+
+    /// Takes what is sent like the laptop does. Returns the names of the files, once all are there.
+    fn laptop(answer: &'static str, count: usize) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        let door = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = door.local_addr().unwrap().port();
+        let taking = std::thread::spawn(move || {
+            let take = |line: std::io::Result<TcpStream>| {
+                let (mut line, mut head) = (line.unwrap(), Vec::new());
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut letter = [0];
+                    line.read_exact(&mut letter).unwrap();
+                    head.push(letter[0]);
+                }
+                let head = String::from_utf8(head).unwrap();
+                let size: usize = head.split("Content-Length: ").nth(1).unwrap().split('\r').next().unwrap().parse().unwrap();
+                line.read_exact(&mut vec![0; size]).unwrap();
+                write!(line, "HTTP/1.1 200 OK\r\n\r\n{answer}").unwrap();
+                let name = head.split(' ').nth(1).unwrap().rsplit('/').next().unwrap();
+                percent_encoding::percent_decode_str(name).decode_utf8().unwrap().into_owned()
+            };
+            door.incoming().take(count).map(take).collect()
+        });
+        (port, taking)
+    }
+
+    #[test]
+    fn it_says_what_was_sent_and_what_was_not() {
+        let place = std::env::temp_dir().join(format!("phonedrop-send-{}", std::process::id()));
+        std::fs::create_dir_all(place.join("Trip/empty")).unwrap();
+        for name in ["a.txt", "b.txt", "Trip/c.txt"] {
+            std::fs::write(place.join(name), name).unwrap();
+        }
+        let of = |names: &[&str]| names.iter().map(|name| place.join(name)).collect::<Vec<_>>();
+        let told = |answer, count, names: &[&str]| {
+            let (port, taking) = laptop(answer, count);
+            (files(port, &of(names)).unwrap(), taking.join().unwrap())
+        };
+        assert_eq!(told("ok", 1, &["a.txt"]), ("a.txt".into(), vec!["a.txt".into()]));
+        assert_eq!(told("for Mum", 2, &["a.txt", "Trip"]), ("2 files, for Mum".into(), vec!["a.txt".into(), "Trip.zip".into()]));
+        assert_eq!(told("ok", 2, &["gone", "a.txt", "b.txt"]).0, "2 files. gone can't be read: it isn't there any more.");
+        assert_eq!(told("ok", 1, &["1", "2", "a.txt", "3", "4", "5"]).0, "a.txt. Not sent: 1, 2, 3 and 2 more.");
+
+        let (port, _) = laptop("ok", 0);
+        assert_eq!(files(port, &of(&["gone"])).unwrap_err(), "gone can't be read: it isn't there any more.");
+        assert_eq!(files(port, &of(&["1", "2"])).unwrap_err(), "Not sent: 1, 2. 1 can't be read: it isn't there any more.");
+        let nobody = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+        assert_eq!(files(nobody, &of(&["a.txt", "b.txt"])).unwrap_err(), NOT_RUNNING);
+        std::fs::remove_dir_all(place).unwrap();
+        assert_eq!((name_of(Path::new("D:\\")), name_of(Path::new("C:\\a b\\c.d"))), ("D".into(), "c.d".into()));
     }
 }

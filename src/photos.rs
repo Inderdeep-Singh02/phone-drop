@@ -26,9 +26,13 @@ pub fn takes(name: &str, path: &Path) -> bool {
     match ending.as_str() {
         "jpg" | "jpeg" | "png" | "gif" | "heic" | "heif" | "tif" | "tiff" => {
             let mut start = Vec::new();
-            let read = file.by_ref().take(16).read_to_end(&mut start).is_ok();
+            let _ = file.by_ref().take(16).read_to_end(&mut start);
             let tiff = start.starts_with(b"II*\0") || start.starts_with(b"MM\0*");
-            read && (tiff || matches!(picture::kind(&start), Some("jpg" | "png" | "gif" | "heic")))
+            match if tiff { Some("tif") } else { picture::kind(&start) } {
+                Some("jpg") => ending.starts_with('j'),
+                Some("heic") => ending.starts_with("hei"),
+                kind => kind.is_some_and(|kind| ending.starts_with(kind)),
+            }
         }
         "mov" | "mp4" | "m4v" => {
             let tracks = tracks(&mut file);
@@ -129,8 +133,8 @@ mod tests {
             takes(name, &file)
         };
         let (jpg, webp, heic) = (b"\xff\xd8\xff\xe0 and more bytes", b"RIFF\0\0\0\0WEBPVP8 ", b"\0\0\0\x18ftypheic\0\0\0\0");
-        assert!(is_taken("a.JPG", jpg) && is_taken("a.png", jpg) && is_taken("IMG.HEIC", heic) && is_taken("scan.tif", b"II*\0\x08\0\0\0"));
-        assert!(!is_taken("a.webp", webp) && !is_taken("a.jpg", webp), "websites often give it the wrong name");
+        assert!(is_taken("a.JPG", jpg) && is_taken("a.jpeg", jpg) && is_taken("IMG.HEIC", heic) && is_taken("a.png", b"\x89PNG\r\n\x1a\n and") && is_taken("scan.tif", b"II*\0\x08\0\0\0"));
+        assert!(!is_taken("a.webp", webp) && !is_taken("a.jpg", webp) && !is_taken("a.png", jpg), "websites often give it the wrong name");
         assert!(!is_taken("raw.dng", b"II*\0\x08\0\0\0") && !is_taken("a.pdf", jpg) && !is_taken("a.jpg", b"") && !is_taken("jpg", jpg));
 
         let (camera, sound) = (("vide", "hvc1"), ("soun", "mp4a"));

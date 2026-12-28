@@ -122,7 +122,7 @@ impl Read for Zip {
 fn about(entry: &Entry) -> Vec<u8> {
     let [year, month, day, hour, minute, second] = entry.changed;
     let date = (year.clamp(1980, 2107) - 1980) << 9 | month << 5 | day;
-    let time = hour << 11 | minute << 5 | second / 2;
+    let time = hour << 11 | minute << 5 | (second / 2);
     let size = entry.size.min(BIG) as u32;
     let mut about = Vec::new();
     // Needs a reader that knows sizes above 4 GB, or folders. The name is UTF-8, and nothing is compressed.

@@ -94,7 +94,7 @@
   <section id="send">
     <div class="row head"><h2>Send to phone</h2><label class="soft" id="whom" hidden>For <select id="to"></select></label></div>
     <div class="card" id="box">
-      <textarea id="text" placeholder="Type or paste text, or drop files here" aria-label="Text to send"></textarea>
+      <textarea id="text" placeholder="Type or paste text, or drop files and folders here" aria-label="Text to send"></textarea>
       <div class="row"><span class="soft grow" id="hint"></span>
         <button id="pick">Choose files</button><button class="main" id="add">Send</button></div>
       <input type="file" id="files" multiple hidden>
@@ -215,7 +215,7 @@ function setUp({ networks, blocked, none, busy }) {
 
 const faster = ({ keys, menus }) => ['Without this page: copy text, a picture or files and ',
   ...(keys ? ['press ', el('b', { textContent: keys }), '.'] : ['right-click the icon near the clock.']),
-  ...(menus ? [' Or right-click a file and choose ', el('b', { textContent: 'Show more options > Send to > Phone Drop' }), '.'] : [])];
+  ...(menus ? [' Or right-click a file or folder and choose ', el('b', { textContent: 'Show more options > Send to > Phone Drop' }), '.'] : [])];
 
 // The new version answers a moment later, and then has a page of its own.
 async function update() {
@@ -303,11 +303,11 @@ function numbers(...list) {
 async function contents(folder, path, found, without) {
   found.push({ path: path + '/' });
   const reader = folder.createReader();
-  for (let some; (some = await answer(reader, 'readEntries')).length;) for (const one of some) {
+  for (let some; found.size <= limit && (some = await answer(reader, 'readEntries')).length;) for (const one of some) {
     if (/^(desktop\.ini|thumbs\.db)$/i.test(one.name)) continue;
     try {
       if (one.isDirectory) await contents(one, `${path}/${one.name}`, found, without);
-      else found.push({ path: `${path}/${one.name}`, file: await answer(one, 'file') });
+      else { const file = await answer(one, 'file'); found.push({ path: `${path}/${one.name}`, file }); found.size += file.size; }
     } catch { without.push([one.name, `${one.name} can't be read.`]); }
   }
 }
@@ -315,8 +315,9 @@ async function contents(folder, path, found, without) {
 // The browser reads the files only when it sends them, so even a large folder needs little memory.
 async function zip(folder, progress) {
   const found = [], without = [], parts = [], list = [], big = 0xffffffff, name = folder.name.replace(/[:\\/]/g, '') + '.zip';
+  found.size = 0;
   await contents(folder, folder.name.replace(/[:\\/]/g, ''), found, without);
-  const all = found.reduce((sum, { file }) => sum + (file ? file.size : 0), 0);
+  const all = found.size;
   if (all > limit) return { name: folder.name, size: all };
   let at = 0, read = 0;
   const add = (to, ...more) => { for (const part of more) { to.push(part); if (to === parts) at += part.byteLength ?? part.size; } };
