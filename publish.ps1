@@ -10,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # downloads are many times slower with it
 Set-Location $PSScriptRoot
 $page = 'https://github.com/Inderdeep-Singh02/phone-drop/releases'
+$facts = 'https://api.github.com/repos/Inderdeep-Singh02/phone-drop'
 
 function Invoke-Step([string]$What, [scriptblock]$Step) {
     Write-Host $What
@@ -50,6 +51,18 @@ while ($true) {
         Start-Sleep 15
     }
 }
+
+# Every Phone Drop trusts what is signed, so first see that it is what GitHub built from the files here.
+Write-Host 'Checking where it comes from'
+$commit = git rev-parse "v$Version^{commit}"
+$asset = (Invoke-RestMethod "$facts/releases/tags/v$Version").assets | Where-Object name -eq 'PhoneDrop.exe'
+$builds = (Invoke-RestMethod "$facts/actions/runs?event=push&head_sha=$commit").workflow_runs
+$build = $builds | Where-Object { $_.head_branch -eq "v$Version" -and $_.path -eq '.github/workflows/release.yml' } | Select-Object -First 1
+if (-not $build) { throw "GitHub didn't build this from commit $commit, which v$Version is here." }
+if ($asset.uploader.login -ne 'github-actions[bot]') { throw "Somebody put this file there by hand: $($asset.uploader.login)" }
+$hash = 'sha256:' + (Get-FileHash $file -Algorithm SHA256).Hash
+if ($asset.digest -ne $hash) { throw "The download isn't what GitHub has: $hash instead of $($asset.digest)" }
+Write-Host "Built by GitHub from commit $commit`n$($build.html_url)"
 
 Invoke-Step 'Signing' { cargo run --quiet --example publish -- $Version $file }
 if (git status --porcelain) {
