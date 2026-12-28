@@ -12,6 +12,7 @@ use windows::Win32::Networking::WinSock::AF_INET;
 use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::*;
@@ -32,6 +33,12 @@ pub fn errand(arguments: &[String], port: u16) -> Option<i32> {
     prepare_thread();
     let done = if allow { firewall::add_rule(port) } else { firewall::remove_rule() };
     Some(done.is_err() as i32)
+}
+
+/// Libraries that are loaded later come from Windows' own folder too, never from the one the program is in:
+/// that may be Downloads, where anything can land. The ones it starts with: see .cargo/config.toml.
+pub fn trust_only_windows() {
+    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
 }
 
 /// For threads that use Windows' COM interfaces.

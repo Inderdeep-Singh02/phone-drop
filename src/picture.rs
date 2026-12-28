@@ -8,7 +8,8 @@ use windows::Foundation::{AsyncStatus, IAsyncAction, IAsyncOperation};
 use windows::Graphics::Imaging::*;
 use windows::Storage::{FileAccessMode, StorageFile};
 use windows::Win32::Foundation::E_ABORT;
-use windows::core::{Error, GUID, HSTRING, Result, RuntimeType};
+use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::core::{Error, GUID, HSTRING, PCWSTR, Result, RuntimeType, w};
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -69,7 +70,14 @@ fn file(path: &Path) -> Result<StorageFile> {
     finish(StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?)
 }
 
+/// Microsoft's decoders for HEIC and the like look for these next to this program first, whatever
+/// host::trust_only_windows says. If Windows' own are there already, they take those.
+const DECODERS_NEED: [PCWSTR; 5] = [w!("d2d1.dll"), w!("d3d11.dll"), w!("dxgi.dll"), w!("mfplat.dll"), w!("mscms.dll")];
+
 fn decoder(path: &Path) -> Result<BitmapDecoder> {
+    for library in DECODERS_NEED {
+        let _ = unsafe { LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    }
     finish(BitmapDecoder::CreateAsync(&finish(file(path)?.OpenAsync(FileAccessMode::Read)?)?)?)
 }
 

@@ -61,6 +61,7 @@ fn arguments_after_update(arguments: &[String]) -> Vec<String> {
 }
 
 fn main() {
+    host::trust_only_windows(); // first, and also for the copy with administrator rights
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let has = |name: &str| arguments.iter().any(|argument| argument == name);
     let after = |name: &str| arguments.iter().skip_while(|argument| *argument != name).nth(1);
