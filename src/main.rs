@@ -74,7 +74,7 @@ fn main() {
     }
     let page = format!("http://localhost:{port}");
     let data = after("--data").map(PathBuf::from).unwrap_or_else(host::data);
-    // A copy for tests stays out of the person's menus and keys, and shows no messages.
+    // A copy for tests stays out of the person's menus and keys, and shows no icon and no messages.
     let for_real = after("--data").is_none();
 
     let (files, copied) = (files_in(&arguments), has("--copied"));
@@ -145,7 +145,7 @@ fn main() {
     let quit_item = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
     let _ = menu.append_items(&[&open_item, &copied_item, &folder_item, &PredefinedMenuItem::separator(), &quit_item]);
-    let tray = host::tray_icon().with_menu(Box::new(menu)).with_tooltip("Phone Drop").build();
+    let tray = for_real.then(|| host::tray_icon().with_menu(Box::new(menu)).with_tooltip("Phone Drop").build());
 
     {
         let page = page.clone();
@@ -171,7 +171,7 @@ fn main() {
             }
         }));
     }
-    if !hidden || tray.is_err() {
+    if !hidden || tray.as_ref().is_some_and(|tray| tray.is_err()) {
         host::open(&page);
     }
     host::run_until_quit(send_copied);
