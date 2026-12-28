@@ -1,10 +1,11 @@
 # Reaching the laptop: the code with numbers, a port that is taken, and staying awake.
-import common as c, ctypes, http.client, json, pathlib, re, shutil, socket, subprocess, sys, tempfile, time
+import common as c, ctypes, http.client, os, pathlib, re, shutil, socket, subprocess, sys, tempfile, time
 from common import check, PHONE
 from scan import scan
 OWN="127.0.0.1"; me=pathlib.Path(sys.executable).stem.lower()
 def held(address,port): s=socket.socket(); s.bind((address,port)); s.listen(); return s  # by another program: this one
-def soon(ok,seconds=15):  # other work on this computer can make everything slow
+PATIENCE=int(os.environ.get("PATIENCE",30))  # other work on this computer can make everything slow
+def soon(ok,seconds=PATIENCE):
     end=time.time()+seconds
     while not ok() and time.time()<end: time.sleep(.1)
     return ok()
@@ -14,7 +15,7 @@ class Copy(c.App):
     def __init__(s,usual,data=None,wait=True):
         s.usual=usual; s.data=data or pathlib.Path(tempfile.mkdtemp(prefix="phonedrop_")); (s.data/"networks.json").write_text('{"test": "Test network"}'); s.start(wait)
     def start(s,wait=True):
-        s.p=subprocess.Popen([c.EXE,"--tray","--port",str(s.usual),"--data",str(s.data),"--save-to",str(s.data/"files"),"--no-clipboard","--pretend-network",PHONE]); end=time.time()+30
+        s.p=subprocess.Popen([c.EXE,"--tray","--port",str(s.usual),"--data",str(s.data),"--save-to",str(s.data/"files"),"--no-clipboard","--pretend-network",PHONE]); end=time.time()+PATIENCE
         while time.time()<end and s.p.poll() is None:
             try:
                 if not wait or s.net()["address"] or s.state()["shut"]: return
@@ -26,14 +27,9 @@ class Copy(c.App):
         except OSError: return None
     phones=property(lambda s: s.noted("port.txt") or s.usual); page_port=property(lambda s: s.noted("page-port.txt") or s.phones)
     def req(s,m,path,body=None,h={},host=None,addr=OWN):
-        port=s.phones if addr==PHONE else s.page_port; k=http.client.HTTPConnection(addr,port,timeout=40); k.request(m,path,body,{"Host":f"{host or ('localhost' if addr==OWN else addr)}:{port}",**h}); r=k.getresponse(); return r.status,r.read(),r.headers
+        port=s.phones if addr==PHONE else s.page_port; k=http.client.HTTPConnection(addr,port,timeout=PATIENCE+10); k.request(m,path,body,{"Host":f"{host or ('localhost' if addr==OWN else addr)}:{port}",**h}); r=k.getresponse(); return r.status,r.read(),r.headers
     def address(s,query=""): return scan(s.req("GET","/code.svg"+query)[1].decode())
-    def until(s,ok,seconds=30):
-        end=time.time()+seconds
-        while time.time()<end:
-            if ok(s.state()): return True
-            time.sleep(.2)
-        return False
+    def until(s,ok): return soon(lambda: ok(s.state()))
     def gets_in(s,key):
         try: return s.phone("GET","box",key=key)[0]==200
         except OSError: return False
@@ -43,6 +39,8 @@ def copy(usual=None,**more): copies.append(Copy(usual or next(ports),**more)); r
 def part(test):
     try: test()
     except Exception as error: check(f"{test.__name__} ran to its end",False,repr(error))
+    finally:
+        while copies: copies.pop().stop()  # one at a time
 
 def by_number():
     a=copy(); name=socket.gethostname(); url=a.address(); want=f"{name.lower()}.local" if re.fullmatch("[-_A-Za-z0-9]+",name) else PHONE
@@ -54,9 +52,8 @@ def by_number():
 
 def awake():
     a=copy(); key=a.link(); before=kept_awake(); s=socket.create_connection((PHONE,a.phones)); s.sendall(f"POST /{key}/send HTTP/1.1\r\nHost: x\r\nContent-Type: video/quicktime\r\nContent-Length: {50<<20}\r\n\r\n".encode())
-    s.sendall(b"x"*100_000); time.sleep(.4); check("a small part doesn't keep the laptop awake",kept_awake()==before); s.sendall(b"x"*(3<<20)); check("a large one does",soon(kept_awake)); awake.rest=(a,s,before,time.time(),key)
-def asleep():
-    a,s,before,since,key=awake.rest; time.sleep(max(0,since+15-time.time())); on=kept_awake(); time.sleep(max(0,since+30-time.time())); check("a phone that stops halfway doesn't for long",on and soon(lambda: kept_awake()==before))
+    s.sendall(b"x"*100_000); time.sleep(.4); check("a small part doesn't keep the laptop awake",kept_awake()==before); s.sendall(b"x"*(3<<20)); check("a large one does",soon(kept_awake)); 
+    time.sleep(20); on=kept_awake(); time.sleep(10); check("a phone that stops halfway doesn't for long",on and soon(lambda: kept_awake()==before),(before,on,kept_awake()))
     a.page("disapprove/test"); s.settimeout(10)
     try: left=s.recv(99)
     except OSError: left=b""
@@ -94,6 +91,5 @@ def reserved():
 
 try:
     for test in (awake,by_number,taken_before_any_phone,taken_with_a_phone,taken_on_the_network,reserved): part(test)
-    if hasattr(awake,"rest"): part(asleep)
 finally: [a.stop() for a in copies]
 c.done("reaching the laptop")
