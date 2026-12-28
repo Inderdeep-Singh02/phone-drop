@@ -132,7 +132,13 @@ fn ask() -> windows::core::Result<Vec<Network>> {
         }
         // Windows doesn't count its own hotspot among the networks. It is always the same one: the person's own.
         for address in adapters.into_values().filter(|adapter| adapter.own_hotspot).flat_map(|adapter| adapter.addresses) {
-            found.push(Network { id: "own-hotspot".into(), name: "This laptop's hotspot".into(), address, kind: PUBLIC, vpn: false });
+            found.push(Network {
+                id: "own-hotspot".into(),
+                name: "This laptop's hotspot".into(),
+                address,
+                kind: PUBLIC,
+                vpn: false,
+            });
         }
         Ok(found)
     };

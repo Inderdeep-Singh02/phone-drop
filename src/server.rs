@@ -324,14 +324,23 @@ impl App {
             // Not knowing where we are counts as not approved.
             let mut here = self.ask_windows(here::connected).await.and_then(Result::ok).unwrap_or_default();
             let name = "Test network".to_string();
-            here.extend(self.pretend.map(|address| Network { id: "test".into(), name, address, kind: firewall::HOME, vpn: false }));
+            here.extend(self.pretend.map(|address| Network {
+                id: "test".into(),
+                name,
+                address,
+                kind: firewall::HOME,
+                vpn: false,
+            }));
             self.follow(here, moved).await;
             // Windows needs a moment to recognise a new network. After that, wait until it changes.
             let settling = Instant::now() < busy_until;
             if !settling {
                 self.warn_once();
             }
-            let hoping = { let now = self.now(); now.shut.is_some() && now.is_watched() };
+            let hoping = {
+                let now = self.now();
+                now.shut.is_some() && now.is_watched()
+            };
             let pause = Duration::from_secs(if settling || hoping { 2 } else { 60 });
             let _ = timeout(pause, self.look_again.notified()).await;
         }
@@ -341,7 +350,8 @@ impl App {
     fn warn_once(&self) {
         let now = self.now();
         let unnoticed = now.shut.as_ref().is_some_and(Shut::can_be_opened) && !now.phones.list.is_empty() && !now.is_watched();
-        if unnoticed && !self.warned.swap(true, Relaxed)
+        if unnoticed
+            && !self.warned.swap(true, Relaxed)
             && let Some(warn) = &self.warn
         {
             warn();
@@ -373,8 +383,8 @@ impl App {
             }
         }
         let shut = self.open_up(&mut sites).await;
-        // No phone knows the old port yet, so nobody notices.
-        if matches!(shut, Some(Shut::Port(_))) && self.now().phones.list.is_empty() {
+        // No phone knows the old port yet, so nobody notices. If Windows can't say who has it, it may be about to be free.
+        if matches!(shut, Some(Shut::Port(ref by)) if *by != Taken::By(None)) && self.now().phones.list.is_empty() {
             match self.change_port() {
                 Ok(()) => drop(self.open_up(&mut sites).await),
                 Err(error) => log(format!("could not take another port: {error}")),
@@ -400,7 +410,8 @@ impl App {
         // Reading the rules takes a moment, so not while everything is fine and nobody is looking.
         let mut walls = HashMap::new();
         if watched || places.iter().any(|place| !sites.contains_key(place)) {
-            let kinds: HashSet<i32> = wanted.iter().filter(|network| !network.address.is_loopback()).map(|network| network.kind).collect();
+            let kinds: HashSet<i32> =
+                wanted.iter().filter(|network| !network.address.is_loopback()).map(|network| network.kind).collect();
             let look = move || {
                 let walls = kinds.into_iter().filter_map(|kind| Some((kind, firewall::wall(port, kind).ok()??)));
                 (walls.collect::<HashMap<_, _>>(), firewall::others())
@@ -442,7 +453,9 @@ impl App {
         let shut = closed.into_iter().find(|(id, _)| !open.iter().any(|open| open.network == **id)).map(|(_, why)| why);
         let mut now = self.now();
         for place in &mut open {
-            if let Some(before) = now.open.iter().find(|before| (&before.network, before.address) == (&place.network, place.address)) {
+            if let Some(before) =
+                now.open.iter().find(|before| (&before.network, before.address) == (&place.network, place.address))
+            {
                 place.since = before.since;
             }
         }
@@ -595,7 +608,12 @@ impl App {
 }
 
 /// Something came through on this network. While it is large and on its way, the laptop stays awake.
-async fn arrival(State((app, network)): State<(Arc<App>, String)>, ConnectInfo(Caller(from)): ConnectInfo<Caller>, request: Request, next: Next) -> Response {
+async fn arrival(
+    State((app, network)): State<(Arc<App>, String)>,
+    ConnectInfo(Caller(from)): ConnectInfo<Caller>,
+    request: Request,
+    next: Next,
+) -> Response {
     {
         let mut now = app.now();
         // This computer can always reach itself, so that says nothing.
@@ -1234,7 +1252,10 @@ mod tests {
         assert_eq!(ask(cafe, port, hello()).await, None, "Wi-Fi and cable at once, and only one is approved");
 
         let mut upload = TcpStream::connect((Ipv4Addr::from(home), port)).await.unwrap();
-        upload.write_all(format!("POST /{key}/send HTTP/1.1\r\nHost: x\r\nContent-Length: 9000000\r\n\r\nhalf").as_bytes()).await.unwrap();
+        upload
+            .write_all(format!("POST /{key}/send HTTP/1.1\r\nHost: x\r\nContent-Length: 9000000\r\n\r\nhalf").as_bytes())
+            .await
+            .unwrap();
         let coming = || std::fs::read_dir(data.join("tmp")).unwrap().count();
         while coming() == 0 {
             sleep(Duration::from_millis(20)).await;

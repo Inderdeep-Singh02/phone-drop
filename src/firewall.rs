@@ -221,7 +221,8 @@ pub fn add_rule(port: u16) -> Result<()> {
 /// Only turned off, so nothing is lost.
 fn turn_off_if_against_us(rule: &INetFwRule) -> Result<()> {
     unsafe {
-        let blocks = rule.Action()? == NET_FW_ACTION_BLOCK && rule.Direction()? == NET_FW_RULE_DIR_IN && rule.Enabled()?.as_bool();
+        let blocks =
+            rule.Action()? == NET_FW_ACTION_BLOCK && rule.Direction()? == NET_FW_RULE_DIR_IN && rule.Enabled()?.as_bool();
         if blocks && is_this_program(&rule.ApplicationName()?) { rule.SetEnabled(VARIANT_FALSE) } else { Ok(()) }
     }
 }
@@ -251,7 +252,8 @@ fn remove_from(rules: &INetFwRules, name: &str) {
 
 /// Has Windows ask the person for permission, then adds the rule. Waits for the answer.
 pub fn ask(port: u16) -> bool {
-    let (program, arguments) = (HSTRING::from(this_program().as_os_str()), HSTRING::from(format!("--allow-phones --port {port}")));
+    let (program, arguments) =
+        (HSTRING::from(this_program().as_os_str()), HSTRING::from(format!("--allow-phones --port {port}")));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS,

@@ -152,7 +152,8 @@ fn listeners(port: u16) -> Vec<Listener> {
     for (family, line, address, at, process) in [(AF_INET, 6, 1, 2, 5), (AF_INET6, 14, 3, 5, 13)] {
         for listener in table(family.0 as u32).get(1..).unwrap_or_default().chunks_exact(line) {
             if u16::from_be(listener[at] as u16) == port {
-                let only_here = if line == 6 { listener[address].to_ne_bytes()[0] == 127 } else { listener[address].to_be() == 1 };
+                let only_here =
+                    if line == 6 { listener[address].to_ne_bytes()[0] == 127 } else { listener[address].to_be() == 1 };
                 found.push(Listener { process: listener[process], only_here });
             }
         }
@@ -208,7 +209,10 @@ mod tests {
         let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = held.local_addr().unwrap().port();
         let error = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap_err();
-        assert_eq!(listeners(port).iter().map(|one| (one.process, one.only_here)).collect::<Vec<_>>(), [(std::process::id(), true)]);
+        assert_eq!(
+            listeners(port).iter().map(|one| (one.process, one.only_here)).collect::<Vec<_>>(),
+            [(std::process::id(), true)]
+        );
         assert_eq!(why(port, &error), Some(Taken::By(None)), "not somebody else");
         assert!(!has_phone_drop(port), "phones can't get to it there");
         assert_eq!(why(port, &std::io::Error::from_raw_os_error(10049)), None, "the address is gone");

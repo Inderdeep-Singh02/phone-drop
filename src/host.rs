@@ -9,7 +9,9 @@ use std::time::SystemTime;
 use tray_icon::menu::Menu;
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::NetworkManagement::IpHelper::{MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW, NotifyUnicastIpAddressChange};
+use windows::Win32::NetworkManagement::IpHelper::{
+    MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW, NotifyUnicastIpAddressChange,
+};
 use windows::Win32::Networking::WinSock::AF_INET;
 use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
@@ -182,7 +184,9 @@ unsafe extern "system" fn after_tray(window: HWND, message: u32, wparam: WPARAM,
 
 fn look_after_tray() {
     // Changing anything about an icon that isn't there fails.
-    let missing = TRAY.with_borrow(|tray| tray.as_ref().filter(|tray| tray.set_tooltip(Some(ABOUT_TRAY)).is_err()).map(|tray| tray.window_handle()));
+    let missing = TRAY.with_borrow(|tray| {
+        tray.as_ref().filter(|tray| tray.set_tooltip(Some(ABOUT_TRAY)).is_err()).map(|tray| tray.window_handle())
+    });
     if let Some(window) = missing {
         unsafe { SendMessageW(HWND(window as _), taskbar_is_new(), None, None) };
     }
@@ -329,5 +333,35 @@ mod tests {
         }
         let (whole, cut) = (name().to_uppercase(), std::env::var("COMPUTERNAME").unwrap());
         assert!(whole.starts_with(&cut.to_uppercase()) && (cut.len() >= 15 || whole.len() == cut.len()), "{whole} {cut}");
+    }
+
+    /// Puts an empty icon next to the clock for a moment: cargo test -- --ignored icon
+    #[test]
+    #[ignore]
+    fn the_icon_comes_back() {
+        assert!(show_tray(Menu::new()));
+        let window = TRAY.with_borrow(|tray| HWND(tray.as_ref().unwrap().window_handle() as _));
+        let is_there = || TRAY.with_borrow(|tray| tray.as_ref().unwrap().set_tooltip(Some(ABOUT_TRAY)).is_ok());
+        let lose = || {
+            // As if the taskbar had forgotten it. The first icon of a program is number 1 for tray-icon.
+            let number = (0..5).find(|number| {
+                let icon = NOTIFYICONDATAW {
+                    cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                    hWnd: window,
+                    uID: *number,
+                    ..Default::default()
+                };
+                unsafe { Shell_NotifyIconW(NIM_DELETE, &icon) }.as_bool()
+            });
+            assert!(number.is_some() && !is_there());
+        };
+        assert!(is_there());
+        lose();
+        unsafe { SendMessageW(window, taskbar_is_new(), None, None) };
+        assert!(is_there(), "after Explorer started again");
+        lose();
+        look_after_tray();
+        assert!(is_there(), "after it was too busy at sign-in");
+        hide_tray();
     }
 }

@@ -24,7 +24,9 @@ unsafe impl Send for Request {}
 
 impl Request {
     fn new() -> Result<Self> {
-        let reason = REASON_CONTEXT_0 { SimpleReasonString: windows::core::PWSTR(w!("Something is on its way between a phone and this computer").0 as _) };
+        let reason = REASON_CONTEXT_0 {
+            SimpleReasonString: windows::core::PWSTR(w!("Something is on its way between a phone and this computer").0 as _),
+        };
         let reason = REASON_CONTEXT { Version: 0, Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING, Reason: reason };
         let request = Self(unsafe { PowerCreateRequest(&reason)? });
         unsafe { PowerSetRequest(request.0, PowerRequestSystemRequired)? };
@@ -107,7 +109,9 @@ mod tests {
         let awake = Awake { linger: Duration::from_millis(300), ..Default::default() };
         let is_on = || awake.moved.lock().unwrap().is_some();
         let already = kept_awake(); // by a film, for example
-        let of = |parts: usize| Body::from_stream(stream::iter((0..parts).map(|_| Ok::<_, std::io::Error>(Bytes::from(vec![0; 1 << 18])))));
+        let of = |parts: usize| {
+            Body::from_stream(stream::iter((0..parts).map(|_| Ok::<_, std::io::Error>(Bytes::from(vec![0; 1 << 18])))))
+        };
 
         assert_eq!(axum::body::to_bytes(awake.during(of(4)), usize::MAX).await.unwrap().len(), 1 << 20);
         assert_eq!(awake.during(Body::from("text")).size_hint().exact(), Some(4), "left as it is");
