@@ -39,8 +39,8 @@ use tokio::time::{Instant, sleep, timeout};
 use crate::arrivals::{Arrivals, OnItsWay, QUIET};
 use crate::awake::Awake;
 use crate::firewall::Wall;
-use crate::folder::Folder;
-use crate::inbox::{Inbox, free_name, opens, safe_name};
+use crate::folder::{Folder, capital};
+use crate::inbox::{Inbox, Item, free_name, opens, safe_name};
 use crate::incoming::Incoming;
 use crate::journal::log;
 use crate::networks::{Approved, Network};
@@ -326,6 +326,12 @@ impl App {
         answer.await.ok()
     }
 
+    /// The list may be busy for a moment, while a picture from it goes to the clipboard.
+    async fn find(self: &Arc<Self>, id: &str) -> Option<Item> {
+        let (app, id) = (self.clone(), id.to_string());
+        spawn_blocking(move || app.inbox.find(&id)).await.ok().flatten()
+    }
+
     // ---------------------------------------------------------------------- networks
 
     pub async fn serve(self: Arc<Self>) {
@@ -497,6 +503,9 @@ impl App {
         changed.map_err(|error| error.to_string())?;
         before.iter().for_each(|phone| self.outbox.for_any_instead(phone));
         now.port = port;
+        // No phone was there on this one yet, and it gets some time before the page says so.
+        now.reached.clear();
+        now.open.iter_mut().for_each(|open| open.since = Instant::now());
         log(format!("changed to port {port}"));
         Ok(())
     }
@@ -538,7 +547,7 @@ impl App {
         let upload = Upload(self.data.join("tmp").join(id));
         let failed = |error: std::io::Error| format!("the laptop can't save it: {error}");
         let mut file = tokio::fs::File::create_new(&upload.0).await.map_err(failed)?;
-        let mut coming = Pouring::start(headers, body, &self.data, &self.room)?;
+        let mut coming = Pouring::start(headers, body, &self.data, &self.room).await?;
         while let Some(part) = coming.next().await? {
             file.write_all(&part).await.map_err(failed)?;
         }
@@ -547,20 +556,21 @@ impl App {
     }
 
     /// What a phone sends. Large files go straight to the folder where they stay.
-    async fn take_in(&self, headers: &HeaderMap, body: Body, on_its_way: &OnItsWay<'_>) -> Result<Incoming, String> {
+    async fn take_in(self: &Arc<Self>, headers: &HeaderMap, body: Body, on_its_way: &OnItsWay<'_>) -> Result<Incoming, String> {
         let kind = headers.get(header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok()).unwrap_or("");
-        let folder = &self.inbox.folder;
-        let mut coming = Pouring::start(headers, body, &folder.path(), &self.room).inspect_err(|why| folder.has_trouble(why))?;
+        let mut coming = Pouring::start(headers, body, &self.inbox.folder.path(), &self.room).await?;
         let mut incoming = Incoming::new(kind)?;
         while let Some(part) = coming.next().await? {
             on_its_way.more(part.len());
             incoming.take(&part)?;
             if incoming.is_heavy() {
-                let to = folder.ready()?;
-                let write = move || (incoming.write_out(&to), incoming);
-                let written = spawn_blocking(write).await.map_err(|error| error.to_string())?;
-                written.0.map_err(|error| folder.failed(&error))?;
-                incoming = written.1;
+                let app = self.clone();
+                let write = move || {
+                    let folder = &app.inbox.folder;
+                    let done = folder.ready().and_then(|to| incoming.write_out(&to).map_err(|error| folder.failed(&to, &error)));
+                    done.map(|()| incoming)
+                };
+                incoming = spawn_blocking(write).await.map_err(|error| error.to_string())??;
             }
         }
         incoming.end()?;
@@ -584,6 +594,8 @@ impl App {
     }
 }
 
+const NO_ROOM: &str = "the laptop does not have enough free space";
+
 /// Room for this much, next to what other uploads were promised, and never the last of it. If not, says so.
 fn room_for(size: u64, free: u64, room: &Room) -> Result<Kept, String> {
     if size > LARGEST {
@@ -592,7 +604,13 @@ fn room_for(size: u64, free: u64, room: &Room) -> Result<Kept, String> {
     // A few words don't fill a disk.
     let spare = if size < 1 << 20 { SPARE / 10 } else { SPARE };
     let kept = if free < spare { None } else { room.keep(size, free - spare) };
-    kept.ok_or("the laptop does not have enough free space".into())
+    kept.ok_or(NO_ROOM.into())
+}
+
+/// A drive on the network can take long to answer, and nobody else should have to wait for that.
+async fn free_in(folder: &Path) -> u64 {
+    let folder = folder.to_owned();
+    spawn_blocking(move || host::free_space(&folder)).await.unwrap_or(0)
 }
 
 /// An upload, piece by piece.
@@ -612,9 +630,9 @@ fn announced_size(headers: &HeaderMap) -> Option<u64> {
 }
 
 impl Pouring {
-    fn start(headers: &HeaderMap, body: Body, folder: &Path, room: &Room) -> Result<Self, String> {
+    async fn start(headers: &HeaderMap, body: Body, folder: &Path, room: &Room) -> Result<Self, String> {
         let (size, body) = (announced_size(headers), body.into_data_stream());
-        match room_for(size.unwrap_or(0), host::free_space(folder), room) {
+        match room_for(size.unwrap_or(0), free_in(folder).await, room) {
             Ok(kept) => {
                 let (folder, room) = (folder.into(), room.clone());
                 Ok(Self { body: Some(body), folder, room, kept, announced: size.is_some(), size: 0, checked: 0 })
@@ -635,7 +653,7 @@ impl Pouring {
         let part = part.map_err(|_| "the upload was cut off")?;
         self.size += part.len() as u64;
         if !self.announced && self.size - self.checked > 64 << 20 {
-            self.kept = room_for(self.size, host::free_space(&self.folder), &self.room)?;
+            self.kept = room_for(self.size, free_in(&self.folder).await, &self.room)?;
             self.checked = self.size;
         }
         self.kept.used(part.len());
@@ -831,11 +849,17 @@ async fn from_phone(State(app): Shared, UrlPath(key): UrlPath<String>, headers: 
                 let keep = move || app.inbox.receive(incoming);
                 spawn_blocking(keep).await.unwrap_or_else(|_| Err("something went wrong on the laptop".into()))
             }
-            Err(why) => Err(why),
+            Err(why) => {
+                if why == NO_ROOM {
+                    app.inbox.folder.has_trouble(&why);
+                }
+                Err(why)
+            }
         }
     };
     // Only the phone needs to know about an upload that broke off, but a full disk is for both.
-    if (kept.is_ok() || app.inbox.folder.trouble().is_some()) && app.arrivals.arrived(&key, kept.as_ref().map_err(|why| why.as_str())) {
+    let for_both = kept.as_ref().err().is_none_or(|why| app.inbox.folder.trouble() == Some(capital(why)));
+    if for_both && app.arrivals.arrived(&key, kept.as_ref().map_err(|why| why.as_str())) {
         app.clone().wait_for_end();
     }
     let kept = kept.map_err(refused)?;
@@ -861,6 +885,8 @@ struct Receipt {
     left: u64,
     /// Where the phone wanted to begin, and which bytes it got so far. Only for a single file.
     part: Option<std::ops::Range<u64>>,
+    /// Keeps what it is about from being too old until then.
+    _in_use: Vec<Arc<()>>,
 }
 
 impl Drop for Receipt {
@@ -882,6 +908,11 @@ impl App {
     /// Who gets what is sent now, as id and name. None for whichever phone comes first.
     fn for_whom(&self) -> Option<(String, String)> {
         self.now().phones.chosen().map(|phone| (phone.id.clone(), phone.name.clone()))
+    }
+
+    /// The same once it is here. That phone may be off the list by now, and then it is for any.
+    fn if_still_linked(&self, whom: Option<(String, String)>) -> (Option<String>, Option<String>) {
+        whom.filter(|(id, _)| self.now().phones.list.iter().any(|phone| phone.id == *id)).unzip()
     }
 }
 
@@ -948,7 +979,7 @@ fn list_for(app: Arc<App>, key: &str, address: String, photos_apart: bool) -> Re
     let place = |item: &Waiting| format!("{address}waiting/{}/{}", item.id, utf8_percent_encode(&item.name, IN_ADDRESS));
     let (answer, texts) = app.outbox.list(&phone, place, photos_apart);
     let text = answer.to_string();
-    let receipt = Receipt { app, phone, ids: texts, left: text.len() as u64, part: None };
+    let receipt = Receipt { app, phone, ids: texts, left: text.len() as u64, part: None, _in_use: Vec::new() };
     let whole = unfold((Some(text), receipt), |(text, mut receipt)| async move {
         let text = text?;
         receipt.left = 0;
@@ -1010,7 +1041,7 @@ async fn collect_file(
     file.seek(SeekFrom::Start(part.start)).await.map_err(failed)?;
     let size = part.end - part.start;
     let ids = if uri.query() == Some("look") { Vec::new() } else { vec![id.clone()] };
-    let receipt = Receipt { app, phone, ids, left: size, part: Some(part.start..part.start) };
+    let receipt = Receipt { app, phone, ids, left: size, part: Some(part.start..part.start), _in_use: vec![item.in_use] };
     let parts = unfold((file, receipt), |(mut file, mut receipt)| async move {
         if receipt.left == 0 {
             return None;
@@ -1040,19 +1071,20 @@ async fn collect_file(
 /// All photos and files as one ZIP, made while it is sent. They count as collected once all of it is there.
 async fn collect_all(State(app): Shared, UrlPath((key, name)): UrlPath<(String, String)>) -> Answer {
     let phone = app.phone(&key);
-    let (mut entries, mut ids) = (Vec::<zip::Entry>::new(), Vec::new());
+    let (mut entries, mut ids, mut in_use) = (Vec::<zip::Entry>::new(), Vec::new(), Vec::new());
     for item in app.outbox.waiting_for(&phone).into_iter().rev().filter(|item| item.path.is_some()) {
         let taken = |name: &str| entries.iter().any(|entry| entry.name.eq_ignore_ascii_case(name));
         let name = free_name(&item.name, taken);
         entries.push(zip::Entry { name, path: item.path, size: item.size, sum: None, changed: host::local_time_of(item.at) });
         ids.push(item.id);
+        in_use.push(item.in_use);
     }
     if entries.is_empty() {
         return Err(refuse(StatusCode::NOT_FOUND, "Nothing is waiting on the laptop."));
     }
     let zip = Zip::new(entries);
     let size = zip.size();
-    let receipt = Receipt { app, phone, ids, left: size, part: None };
+    let receipt = Receipt { app, phone, ids, left: size, part: None, _in_use: in_use };
     let parts = unfold((Some(zip), receipt), |(zip, mut receipt)| async move {
         let mut zip = zip.filter(|_| receipt.left > 0)?;
         let read = spawn_blocking(move || {
@@ -1211,7 +1243,7 @@ async fn code(State(app): Shared, uri: Uri) -> Answer {
 }
 
 async fn picture_file(State(app): Shared, UrlPath(id): UrlPath<String>) -> Answer {
-    let path = app.inbox.find(&id).and_then(|item| item.path).ok_or_else(not_found)?;
+    let path = app.find(&id).await.and_then(|item| item.path).ok_or_else(not_found)?;
     let kind = picture::shown_as(&path).ok_or_else(not_found)?;
     let file = tokio::fs::File::open(path).await.map_err(|_| not_found())?;
     let size = file.metadata().await.map_err(failed)?.len();
@@ -1233,12 +1265,13 @@ fn added(to: Option<String>) -> Response {
 }
 
 async fn send_text(State(app): Shared, headers: HeaderMap, body: Body) -> Answer {
-    let (to, name) = app.for_whom().unzip();
+    let whom = app.for_whom();
     if headers.get(header::CONTENT_LENGTH).is_some_and(|size| size == "0") {
         return Err(refuse(StatusCode::BAD_REQUEST, "There is no text."));
     }
     let upload = app.save_upload(&headers, body).await;
     let upload = upload.map_err(|why| refuse(StatusCode::BAD_REQUEST, format!("The text was not added: {why}.")))?;
+    let (to, name) = app.if_still_linked(whom);
     if upload.0.metadata().map_err(failed)?.len() > LONGEST_TEXT {
         app.outbox.add_file("Text.txt", &upload.0, to).map_err(failed)?;
         return Ok(added(name));
@@ -1253,9 +1286,10 @@ async fn send_text(State(app): Shared, headers: HeaderMap, body: Body) -> Answer
 }
 
 async fn send_file(State(app): Shared, UrlPath(name): UrlPath<String>, headers: HeaderMap, body: Body) -> Answer {
-    let (to, for_name) = app.for_whom().unzip();
+    let whom = app.for_whom();
     let upload = app.save_upload(&headers, body).await;
     let upload = upload.map_err(|why| refuse(StatusCode::BAD_REQUEST, format!("{name} was not added: {why}.")))?;
+    let (to, for_name) = app.if_still_linked(whom);
     app.outbox.add_file(&safe_name(&name), &upload.0, to).map_err(failed)?;
     Ok(added(for_name))
 }
@@ -1268,14 +1302,14 @@ async fn rename(State(app): Shared, UrlPath(id): UrlPath<String>, name: String) 
 async fn act(State(app): Shared, UrlPath(action): UrlPath<String>) -> Answer {
     match action.as_str() {
         "folder" => app.open_folder().map_err(failed)?,
-        "clear" => app.inbox.clear().map_err(failed)?,
+        "clear" => spawn_blocking(move || app.inbox.clear()).await.map_err(failed)?.map_err(failed)?,
         "usual-folder" => app.inbox.folder.choose(None).map_err(failed)?,
         "choose-folder" => {
             let now = app.inbox.folder.path();
             let Some(path) = spawn_blocking(move || host::pick_folder(&now)).await.map_err(failed)?.map_err(failed)? else {
                 return Ok("ok".into_response());
             };
-            app.inbox.folder.choose(Some(path)).map_err(|why| refuse(StatusCode::CONFLICT, why))?;
+            spawn_blocking(move || app.inbox.folder.choose(Some(path))).await.map_err(failed)?.map_err(|why| refuse(StatusCode::CONFLICT, why))?;
         }
         "allow-phones" => {
             // Windows asks the person, so this may take a while.
@@ -1345,14 +1379,15 @@ async fn act_on(State(app): Shared, UrlPath((action, id)): UrlPath<(String, Stri
         "send-again" => app.outbox.send_again(&id, app.for_whom().unzip().0),
         "send-to" => app.now().phones.choose(&id).map_err(failed)?,
         "copy" | "show" | "open" | "remove" => {
-            let item = app.inbox.find(&id).ok_or_else(not_found)?;
+            let item = app.find(&id).await.ok_or_else(not_found)?;
             match (action.as_str(), item.path.clone()) {
-                ("remove", _) => app.inbox.remove(&id).map_err(failed)?,
+                ("remove", _) => spawn_blocking(move || app.inbox.remove(&id)).await.map_err(failed)?.map_err(failed)?,
                 ("show", Some(path)) => {
                     app.ask_windows(move || host::show_in_folder(&[path])).await.unwrap_or(Ok(())).map_err(failed)?;
                 }
-                ("open", Some(path)) if opens(&item) && path.is_file() => {
-                    app.ask_windows(move || host::open(&path.to_string_lossy())).await;
+                ("open", Some(path)) if opens(&item) => {
+                    let open = move || path.is_file().then(|| host::open(&path.to_string_lossy()));
+                    app.ask_windows(open).await.flatten().ok_or_else(not_found)?;
                 }
                 ("copy", _) => {
                     let copied = spawn_blocking(move || app.inbox.copy_again(&item)).await;
@@ -1547,19 +1582,18 @@ mod tests {
             .write_all(format!("POST /{key}/send HTTP/1.1\r\nHost: x\r\nContent-Length: 9000000\r\n\r\nhalf").as_bytes())
             .await
             .unwrap();
-        let coming = || std::fs::read_dir(data.join("tmp")).unwrap().count();
-        while coming() == 0 {
-            sleep(Duration::from_millis(20)).await;
-        }
+        let until = async |coming: bool| {
+            let turned = async { while app.arrivals.is_anything_coming() != coming { sleep(Duration::from_millis(20)).await } };
+            timeout(Duration::from_secs(20), turned).await.expect("an upload didn't begin or end");
+        };
+        until(true).await;
         // The other one gives this computer the same address. What was coming in is not for there.
         app.follow(vec![network("cafe", home)], true).await;
         let mut rest = Vec::new();
         let cut = timeout(Duration::from_secs(10), upload.read_to_end(&mut rest)).await;
         assert!(cut.is_ok_and(|_| !String::from_utf8_lossy(&rest).contains(" 200 ")));
         assert_eq!(ask(home, port, hello()).await, None);
-        while coming() > 0 {
-            sleep(Duration::from_millis(20)).await;
-        }
+        until(false).await;
 
         // Back home with another address, and then the same one again after it was away for a moment.
         app.follow(vec![network("home", cafe)], true).await;

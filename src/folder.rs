@@ -34,7 +34,12 @@ impl Folder {
 
     /// For sentences: "Downloads" or "the folder Photos".
     pub fn place(&self) -> String {
-        self.chosen.lock().unwrap().as_ref().map_or("Downloads".into(), |path| format!("the folder {}", name(path)))
+        self.place_of(&self.path())
+    }
+
+    /// The same for one that may not be the chosen one any more.
+    pub fn place_of(&self, path: &Path) -> String {
+        if path == self.usual { "Downloads".into() } else { format!("the folder {}", name(path)) }
     }
 
     /// None goes back to the usual one.
@@ -61,14 +66,16 @@ impl Folder {
     /// Makes it again if somebody deleted it.
     pub fn ready(&self) -> Result<PathBuf, String> {
         let path = self.path();
-        std::fs::create_dir_all(&path).map(|()| path).map_err(|error| self.failed(&error))
+        std::fs::create_dir_all(&path).map_err(|error| self.failed(&path, &error)).map(|()| path)
     }
 
-    /// Says in plain words why something couldn't be saved. The page shows it until something can be.
-    pub fn failed(&self, error: &Error) -> String {
-        let why = why(error, &self.path(), &self.place());
+    /// Says in plain words why something couldn't be saved there. The page shows it until something can be.
+    pub fn failed(&self, path: &Path, error: &Error) -> String {
+        let why = why(error, path, &self.place_of(path));
         log(format!("could not save a file: {error}"));
-        self.has_trouble(&why);
+        if path == self.path() {
+            self.has_trouble(&why);
+        }
         why
     }
 
@@ -141,9 +148,9 @@ mod tests {
         std::fs::remove_dir(&photos).unwrap();
         folder.ready().unwrap();
         assert!(photos.is_dir(), "made again");
-        assert_eq!(folder.failed(&Error::from_raw_os_error(5)), "Windows doesn't let Phone Drop save in the folder Fotos & Más");
-        assert_eq!(folder.failed(&Error::from_raw_os_error(2)), "Windows doesn't let Phone Drop save in the folder Fotos & Más");
-        assert_eq!(folder.failed(&Error::from_raw_os_error(112)), "the laptop's disk is full");
+        assert_eq!(folder.failed(&photos, &Error::from_raw_os_error(5)), "Windows doesn't let Phone Drop save in the folder Fotos & Más");
+        assert_eq!(folder.failed(&photos, &Error::from_raw_os_error(2)), "Windows doesn't let Phone Drop save in the folder Fotos & Más");
+        assert_eq!(folder.failed(&photos, &Error::from_raw_os_error(112)), "the laptop's disk is full");
         folder.choose(None).unwrap();
         assert!(folder.trouble().is_none() && open().path() == data.join("usual"));
         std::fs::remove_dir_all(data).unwrap();

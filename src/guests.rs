@@ -36,8 +36,10 @@ pub async fn serve<L: Listener<Addr = SocketAddr>>(mut door: L, side: Router) {
     let seats = Arc::new(Seats::default());
     loop {
         let (line, from) = door.accept().await;
-        let Some(seat) = seats.take(from.ip()) else { continue };
-        let side = if is_this_person(from, port) { side.clone() } else { not_theirs() };
+        // Others on this computer share a few places of their own, so that they can't take this person's.
+        let welcome = is_this_person(from, port);
+        let Some(seat) = seats.take(if welcome { from.ip() } else { Ipv4Addr::UNSPECIFIED.into() }) else { continue };
+        let side = if welcome { side.clone() } else { not_theirs() };
         let side = TowerToHyperService::new(side.layer(Extension(ConnectInfo(Caller(from.ip())))));
         let served = http.serve_connection(TokioIo::new(line), side);
         tokio::spawn(async move {

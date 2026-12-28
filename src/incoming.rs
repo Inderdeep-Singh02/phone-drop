@@ -36,9 +36,14 @@ pub struct Piece {
 }
 
 impl Piece {
-    /// All of it if it is small, and otherwise only the start.
+    /// All of it if it is small, and otherwise only the start. `size` tells which.
     pub fn start(&self) -> &[u8] {
         if self.disk.is_some() { &self.start } else { &self.held }
+    }
+
+    /// Where it is already, if it is large.
+    pub fn folder(&self) -> Option<&Path> {
+        self.disk.as_ref()?.path.parent()
     }
 
     fn add(&mut self, data: &[u8]) {

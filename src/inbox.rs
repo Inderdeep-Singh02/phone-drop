@@ -165,7 +165,8 @@ impl Inbox {
 
     /// `text` is what is in it, if it can be pasted as text too.
     fn add_file(&self, name: &str, mut piece: Piece, text: Option<&str>) -> Result<Kept, String> {
-        let folder = self.folder.ready()?;
+        // A large one stays where it is already, also if the person chose another folder meanwhile.
+        let folder = piece.folder().map_or_else(|| self.folder.ready(), |folder| Ok(folder.into()))?;
         let mut name = clean_name(name, room_in(&folder));
         let kind = picture::kind(piece.start());
         let (stem, ending) = split_name(&name);
@@ -177,8 +178,8 @@ impl Inbox {
         } else if ending.is_empty() && piece.kind == "text/plain" {
             name += ".txt";
         }
-        let failed = |error: std::io::Error| self.folder.failed(&error);
-        let jpg = if kind == Some("heic") { self.as_jpg(&piece.read().map_err(failed)?).map_err(failed)? } else { None };
+        let failed = |error: std::io::Error| self.folder.failed(&folder, &error);
+        let jpg = if kind == Some("heic") { self.as_jpg(&piece.read().map_err(failed)?) } else { None };
         let saved = match &jpg {
             Some(jpg) => save_new(&folder, &format!("{}.jpg", split_name(&name).0), |path| write(path, jpg)),
             None => save_new(&folder, &harmless(name), |path| piece.save(path)),
@@ -202,25 +203,25 @@ impl Inbox {
         held.uncopied = !now;
         let text = text.filter(|_| held.group.len() == 1);
         let copied = !now || self.copy_group(&mut held, text);
-        Ok(Kept { item, place: self.folder.place(), copied })
+        Ok(Kept { item, place: self.folder.place_of(&folder), copied })
     }
 
-    /// None if Windows can't read it. The original is then kept as it is.
-    fn as_jpg(&self, data: &[u8]) -> std::io::Result<Option<Vec<u8>>> {
-        let id = host::random_id()?;
+    /// None if Windows can't read it, or there is no room for that. The original is then kept as it is.
+    fn as_jpg(&self, data: &[u8]) -> Option<Vec<u8>> {
+        let id = host::random_id().ok()?;
         let (from, to) = (self.temporary.join(format!("{id}.heic")), self.temporary.join(format!("{id}.jpg")));
-        std::fs::write(&from, data)?;
-        let made = picture::heic_to_jpg(&from, &to).map_err(|error| error.to_string());
+        let written = std::fs::write(&from, data).map_err(|error| error.to_string());
+        let made = written.and_then(|()| picture::heic_to_jpg(&from, &to).map_err(|error| error.to_string()));
         let jpg = made.and_then(|()| std::fs::read(&to).map_err(|error| error.to_string()));
         let _ = std::fs::remove_file(&from);
         let _ = std::fs::remove_file(&to);
-        Ok(match jpg {
+        match jpg {
             Ok(jpg) if !jpg.is_empty() => Some(jpg),
             other => {
                 log(format!("could not make a JPG, kept the original: {}", other.err().unwrap_or_default()));
                 None
             }
-        })
+        }
     }
 
     // ------------------------------------------------------------------ for the page
@@ -276,7 +277,7 @@ impl Inbox {
         log(format!("received {}", seen.into_iter().flatten().collect::<Vec<_>>().join(", ")));
 
         let words = text.as_ref().map(|text| String::from_utf8_lossy(text.start()));
-        let choice = choose(words.as_deref(), file.as_ref().map(|file| (&*file.name, &*file.kind, file.start())));
+        let choice = choose(words.as_deref(), file.as_ref().map(|file| (&*file.name, &*file.kind, file.start(), file.size)));
         let (name, file) = file.map_or(Default::default(), |file| (file.name.clone(), Some(file)));
         match (choice, text, file) {
             (Choice::Text(_), Some(text), _) if text.size > LONGEST_TEXT as u64 => {
@@ -383,13 +384,14 @@ enum Choice {
 
 /// The Shortcut sends everything both ways, as text and as a file: its name, its type and what is in it.
 /// Which one is it really? None is what didn't come at all, as from the page in a phone's browser.
-fn choose(text: Option<&str>, file: Option<(&str, &str, &[u8])>) -> Choice {
+/// The file is given by its name, its kind, its data or how that starts, and its size.
+fn choose(text: Option<&str>, file: Option<(&str, &str, &[u8], u64)>) -> Choice {
     let words = text.unwrap_or("");
     if is_link(words.trim()) {
         return Choice::Text(words.trim().into());
     }
     let just_text = || if words.is_empty() { Choice::Nothing } else { Choice::Text(words.into()) };
-    let Some((name, kind, data)) = file else { return just_text() };
+    let Some((name, kind, data, size)) = file else { return just_text() };
     let (stem, ending) = split_name(name);
     if data.is_empty() {
         // An empty file comes with its name as the text.
@@ -399,7 +401,7 @@ fn choose(text: Option<&str>, file: Option<(&str, &str, &[u8])>) -> Choice {
     if picture::kind(data).is_some() {
         return Choice::File(None);
     }
-    let plain = as_plain_text(name, kind, data);
+    let plain = if size > LONGEST_TEXT as u64 { None } else { as_plain_text(name, kind, data) };
     // U+FFFC stands for a picture inside the text; on its own there is no text to keep.
     let has_words = !words.trim_matches(['\u{fffc}', ' ', '\r', '\n']).is_empty();
     if plain.is_none() && !(has_words && is_formatted_text(name, data)) {
@@ -466,7 +468,7 @@ fn is_formatted_text(name: &str, data: &[u8]) -> bool {
 /// The text in a .txt or nameless text upload, or None if it is a real file.
 fn as_plain_text(name: &str, kind: &str, data: &[u8]) -> Option<String> {
     let ending = split_name(name).1.to_ascii_lowercase();
-    if data.len() > LONGEST_TEXT || !(ending == ".txt" || (ending.is_empty() && ["", "text/plain"].contains(&kind))) {
+    if !(ending == ".txt" || (ending.is_empty() && ["", "text/plain"].contains(&kind))) {
         return None;
     }
     let text = std::str::from_utf8(data).ok()?;
@@ -594,7 +596,7 @@ mod tests {
     fn text_is_told_apart_from_files() {
         let text = |text: &str| Choice::Text(text.into());
         let both = |text: &str| Choice::File(Some(text.into()));
-        let choose = |text, name, kind, data: &[u8]| choose(Some(text), Some((name, kind, data)));
+        let choose = |text, name, kind, data: &[u8]| choose(Some(text), Some((name, kind, data, data.len() as u64)));
         let (clip, page) = ("Clipboard 22 Dec 2026 at 21.39", "Clipboard 22 Dec 2026 at 21.39.html");
         assert_eq!(choose(" https://example.com/a?b=1 ", "page.html", "text/html", b"<html>"), text("https://example.com/a?b=1"));
         assert_eq!(super::choose(Some("see https://example.com"), None), text("see https://example.com"));
@@ -612,8 +614,9 @@ mod tests {
         // A file that somebody shares stays a file.
         assert_eq!(choose("to do", "Notes.txt", "text/plain", b"to do"), both("to do"));
         assert_eq!(choose("terms", "Contract.rtf", "text/rtf", b"{\\rtf1 terms}"), both("terms"));
-        assert_eq!(super::choose(None, Some(("Text.txt", "text/plain", b"x"))), text("x"));
-        assert_eq!(super::choose(None, Some(("README", "text/plain", b"read me"))), both("read me"));
+        assert_eq!(super::choose(None, Some(("Text.txt", "text/plain", b"x", 1))), text("x"));
+        assert_eq!(super::choose(None, Some(("Text.txt", "text/plain", b"only the start", 9 << 20))), Choice::File(None));
+        assert_eq!(super::choose(None, Some(("README", "text/plain", b"read me", 7))), both("read me"));
         // An empty one too, and its name isn't what was copied.
         for (words, name) in [("empty", "empty.txt"), ("", "empty.txt"), ("empty.dat", "empty.dat")] {
             assert_eq!(choose(words, name, "", b""), Choice::File(None));

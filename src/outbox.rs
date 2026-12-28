@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -38,6 +38,9 @@ pub struct Waiting {
     /// The parts a phone has, in order. A browser may fetch a large file in several.
     #[serde(skip)]
     had: Vec<Range<u64>>,
+    /// Others hold it too while a phone is downloading it.
+    #[serde(skip)]
+    pub in_use: Arc<()>,
 }
 
 impl Waiting {
@@ -59,7 +62,7 @@ fn read(row: &Value, folder: &Path) -> Option<Waiting> {
     let there = id.bytes().all(|letter| letter.is_ascii_hexdigit()) && path.as_ref().is_none_or(|path| path.is_file());
     let (at, size, collected) = (row["at"].as_f64()?, row["size"].as_u64()?, row["collected"].as_f64());
     let phone = |field: &str| row[field].as_str().map(String::from);
-    there.then(|| Waiting { id, at, kind, name, size, collected, by: phone("by"), to: phone("to"), path, had: Vec::new() })
+    there.then(|| Waiting { id, at, kind, name, size, collected, by: phone("by"), to: phone("to"), path, had: Vec::new(), in_use: Arc::default() })
 }
 
 fn many(count: usize, one: &str) -> String {
@@ -106,16 +109,16 @@ impl Outbox {
         if let (Some(from), Some(path)) = (from, &path) {
             std::fs::rename(from, path)?;
         }
-        let item = Waiting { id, at: host::now(), kind, name: name.into(), size, collected: None, by: None, to, path, had: Vec::new() };
+        let item = Waiting { id, at: host::now(), kind, name: name.into(), size, collected: None, by: None, to, path, had: Vec::new(), in_use: Arc::default() };
         self.items.lock().unwrap().push(item);
         Ok(())
     }
 
-    /// Newest first, without what has been here too long.
+    /// Newest first, without what has been here too long. Nothing goes while a phone is downloading it.
     pub fn rows(&self) -> Vec<Waiting> {
         let mut items = self.items.lock().unwrap();
         let now = host::now();
-        items.retain(|item| now - item.at < KEPT || !gone(item));
+        items.retain(|item| now - item.at < KEPT || Arc::strong_count(&item.in_use) > 1 || !gone(item));
         items.iter().rev().cloned().collect()
     }
 
@@ -263,9 +266,12 @@ mod tests {
         let photo = outbox.rows().into_iter().find(|item| item.name == "a.JPG").unwrap();
         outbox.remove(&photo.id);
         assert!(!photo.path.unwrap().exists());
-        let old = outbox.rows()[0].clone();
+        let downloading = outbox.rows()[0].clone();
         outbox.items.lock().unwrap().iter_mut().for_each(|item| item.at -= KEPT);
-        assert!(outbox.rows().is_empty() && !old.path.unwrap().exists(), "nobody came for it");
+        let path = downloading.path.clone().unwrap();
+        assert!(outbox.rows().len() == 1 && path.exists(), "a phone is downloading it");
+        drop(downloading);
+        assert!(outbox.rows().is_empty() && !path.exists(), "nobody came for it");
         std::fs::remove_dir_all(data).unwrap();
     }
 

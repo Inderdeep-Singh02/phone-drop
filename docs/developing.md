@@ -36,7 +36,7 @@ your menus and keys. Files given to `PhoneDrop.exe` are sent to the phone, and `
 The scripts in `checks` start copies of their own on a pretend network, for example `python checks/network.py`. They need
 Python with Pillow, and some use the clipboard for a moment and put its text back.
 
-`arrive.py` and `many.py` test what arrives, also 1,000 photos in a row. `connect.py` tests reaching the laptop: names, ports,
+`arrive.py` and `many.py` test what arrives, also 1,000 photos in a row, and `together.py` what happens at the same time. `connect.py` tests reaching the laptop: names, ports,
 the second code. It takes about two minutes. `security.py` does what a stranger could try, and takes about one.
 
 `python checks/pages.py` uses both pages in a hidden Edge. With a folder's name after it, it saves pictures of them there.
