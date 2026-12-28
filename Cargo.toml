@@ -1,6 +1,6 @@
 [package]
 name = "phone_drop"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Copied text, photos and files between an iPhone and a Windows PC, over your own network"
 license = "MIT"
