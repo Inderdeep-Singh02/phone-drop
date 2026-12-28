@@ -66,7 +66,8 @@ the clock shows which one you have.
 ## Other phones
 
 The page behind the code does both directions too, in any phone's browser, also on Android. Photos you save from it go to
-Photos, and other files to your browser's downloads. When several files wait, **Download all** gets them as one ZIP file. It also shows how to make your own Shortcuts.
+Photos, and other files to your browser's downloads. When several files wait, **Download all** gets them as one ZIP file.
+The page also shows how to make your own Shortcuts.
 
 ## Turning it off and on
 
@@ -92,6 +93,7 @@ you send. Every update is signed, and Phone Drop refuses one that doesn't come f
   your files or at what was sent before, except to fetch something again within 10 minutes.
 - **Settings** lists the linked phones and when each was last here. **Remove** shuts one out at once. Don't share a
   Shortcut that you made with your own address in it.
+- Its page on the laptop only opens for you, not for others who are signed in on the same laptop, and not for websites.
 - Documents and programs that arrive are marked as coming from elsewhere, like a browser's downloads, so Windows warns
   before running one.
 - **It is not encrypted on the way**, so only approve networks you trust, like your home Wi-Fi or your own hotspot, and
