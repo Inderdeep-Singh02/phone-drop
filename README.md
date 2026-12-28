@@ -96,8 +96,10 @@ you send. Every update is signed, and Phone Drop refuses one that doesn't come f
 - Its page on the laptop only opens for you, not for others who are signed in on the same laptop, and not for websites.
 - Documents and programs that arrive are marked as coming from elsewhere, like a browser's downloads, so Windows warns
   before running one.
-- **It is not encrypted on the way**, so only approve networks you trust, like your home Wi-Fi or your own hotspot, and
-  only send while you're on one.
+- **It is not encrypted on the way unless you turn that on**, so only approve networks you trust, like your home Wi-Fi or your
+  own hotspot. For networks that others use too, turn on **Encrypt what is sent** in **Settings**, link your iPhone again and
+  tap **Set it up** on its page. Do that at home: your iPhone then trusts a certificate that this laptop made, for this laptop
+  only. To undo it, remove **Phone Drop on ...** on the iPhone under **Settings > General > VPN & Device Management**.
 - What you send never goes through the internet. The program only goes there to look for [updates](#updates), and your phone
   gets the Shortcut from Apple's iCloud.
 

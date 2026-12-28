@@ -1,6 +1,0 @@
-- **Send whole folders:** right-click one and choose **Send to > Phone Drop**, or drop it on the page. It arrives as a ZIP file.
-- **Several phones:** give each a name in **Settings**, and choose who gets what you send.
-- **See how far it is:** both pages show the percentage of large files.
-- **One bad file no longer stops the rest:** Phone Drop sends the others and says which one is missing and why.
-- **In a phone's browser:** download everything at once, try again what failed, and go on with an interrupted download.
-- **Photos only gets what it can open.** Other pictures and videos, such as WebP, go to the Files app.

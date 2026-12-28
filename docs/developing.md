@@ -13,6 +13,7 @@ page in a browser.
 | `src/main.rs` | Starts everything, the icon near the clock, one copy at a time |
 | `src/server.rs` | The web server: one side for this computer, one for phones, and when to listen |
 | `src/guests.rs`, `src/room.rs` | Who may connect, how many at a time and for how long; space on the disk promised to uploads |
+| `src/encryption.rs`, `web/encrypt.html` | The certificates for encryption, and how a phone comes to trust them |
 | `src/phones.rs`, `src/networks.rs`, `src/here.rs` | Linked phones and codes; approved networks; the networks the laptop is on |
 | `src/inbox.rs`, `src/folder.rs`, `src/arrivals.rs` | What phones sent, the folder it goes to, and the message about it |
 | `src/incoming.rs`, `src/multipart.rs` | Reading an upload while it comes in; large files go straight to their folder |
@@ -38,6 +39,7 @@ Python with Pillow, and some use the clipboard for a moment and put its text bac
 
 `arrive.py` and `many.py` test what arrives, also 1,000 photos in a row, and `together.py` what happens at the same time. `connect.py` tests reaching the laptop: names, ports,
 the second code. It takes about two minutes. `security.py` does what a stranger could try, and takes about one.
+`encryption.py` tests encryption with Python as the phone, and `encryption_pages.py` with both pages in a hidden Edge.
 
 `python checks/pages.py` uses both pages in a hidden Edge. With a folder's name after it, it saves pictures of them there.
 
