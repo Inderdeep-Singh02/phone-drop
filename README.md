@@ -47,11 +47,15 @@ Send it from the laptop, whichever way is closest:
 | | |
 | --- | --- |
 | **Something you copied** | Press **Win + Alt + P**. Works for text, pictures, and files copied in Explorer. |
-| **A file** | Right-click it, then **Show more options > Send to > Phone Drop**. On Windows 10, right-click and **Send to**. |
+| **A file or folder** | Right-click it, then **Show more options > Send to > Phone Drop**. On Windows 10, right-click and **Send to**. A folder arrives as a ZIP file. |
 | **Several things, or something to type** | Open Phone Drop from the Start menu or its icon near the clock. Drop files on the page or type there. |
 
 Then run **Phone Drop** on your phone and choose **Get it**. Text is copied, photos and videos go to Photos, and files go
-to the Files app, under **On My iPhone > Phone Drop**. Things wait for an hour.
+to the Files app, under **On My iPhone > Phone Drop**. Pictures and videos that not every iPhone can show in Photos, such as
+WebP, go to the Files app too. Things wait for an hour.
+
+With more than one phone linked, choose on the page who gets it. **Win + Alt + P** and **Send to** follow that choice, and
+**Any phone** means whichever comes first. To tell phones apart, rename them in **Settings**.
 
 If another program already uses Win + Alt + P, Phone Drop takes **Ctrl + Alt + Shift + P**. A right-click on the icon near
 the clock shows which one you have.
@@ -59,7 +63,7 @@ the clock shows which one you have.
 ## Other phones
 
 The page behind the code does both directions too, in any phone's browser, also on Android. Photos you save from it go to
-Photos, and other files to your browser's downloads. It also shows how to make your own Shortcuts.
+Photos, and other files to your browser's downloads. When several files wait, **Download all** gets them as one ZIP file. It also shows how to make your own Shortcuts.
 
 ## Turning it off and on
 
@@ -82,7 +86,7 @@ you send. Every update is signed, and Phone Drop refuses one that doesn't come f
 - It only listens on networks you approved. On any other network it is off.
 - The code links one phone, once, within 10 minutes. A photo of it is no use to anyone afterwards.
 - Each phone gets an address of its own. With it, a phone can send things and collect what is waiting. It can't look at
-  your files or at what was sent before.
+  your files or at what was sent before, except to fetch something again within 10 minutes.
 - **Settings** lists the linked phones and when each was last here. **Remove** shuts one out at once. Don't share a
   Shortcut that you made with your own address in it.
 - Documents and programs that arrive are marked as coming from elsewhere, like a browser's downloads, so Windows warns
@@ -102,6 +106,7 @@ you send. Every update is signed, and Phone Drop refuses one that doesn't come f
 | It gets stuck at the top of the screen with a stop button | Your phone is waiting for your permission. Run it in the **Shortcuts** app and choose **Always Allow**. It asks once for text, once for photos and once for files. |
 | "This shortcut can't access notifications" | On the phone, choose **Settings > Notifications > Shortcuts** and allow them. |
 | It asks to link every time | Leave **Laptop address.txt** where it is, in the Files app under **On My iPhone > Phone Drop**. |
+| Windows shows an error when you send hundreds of files with **Send to** | Send their folder instead, or copy the files and press Win + Alt + P. |
 | Photos arrive as .heic | Install the free **HEIF Image Extensions** from the Microsoft Store. |
 
 ## Remove
