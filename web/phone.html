@@ -93,9 +93,9 @@ const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e9).toFixed(1) + ' GB';
 const limit = Number('{{limit}}');
-let shown = null, off = false, sending = false, rest = [];
+let shown = null, off = false, sending = false, failures = false, rest = [];
 
-function say(text) { $('news').textContent = text || ''; $('percent').textContent = ''; $('again').hidden = true; $('report').hidden = !text; rest = []; }
+function say(text) { $('news').textContent = text || ''; $('percent').textContent = ''; $('again').hidden = true; $('report').hidden = !text; failures = false; rest = []; }
 const done = async id => { await fetch('done/' + id, { method: 'POST' }).catch(() => {}); refresh(); };
 
 // The newer way to copy needs https, which a laptop at home doesn't have.
@@ -132,7 +132,7 @@ function item(it) {
 }
 
 const lost = 'Can\'t reach the laptop. Is it on, and on the same network?';
-const keeps = () => sending || rest.length; // what it says about sending is more important
+const keeps = () => sending || failures; // what it says about sending is more important
 
 async function refresh() {
   let items;
@@ -178,18 +178,20 @@ const sendFiles = files => busy(async () => {
   const failed = [], many = files.length > 1;
   let last = '', gone = false;
   for (const [at, file] of files.entries()) {
-    if (gone) { failed.push(file); continue; }
+    if (gone) { failed.push([file, '']); continue; }
     say(many ? `Sending ${at + 1} of ${files.length}…` : 'Sending…');
     const { ok, answer } = file.size > limit ? { answer: `Not sent: it is larger than ${Math.floor(limit / 2 ** 30)} GB.` }
       : await send('file', file, part => $('percent').textContent = ` ${Math.floor(part * 100)}%`);
     last = answer ?? 'Not sent. ' + lost;
-    if (!ok) failed.push(file);
+    if (!ok) failed.push([file, answer ? ` (${answer.replace(/^Not sent: |\.$/g, '')})` : '']);
     gone = answer === null && !await fetch('box').catch(() => null);
   }
-  const sent = files.length - failed.length, names = failed.slice(0, 5).map(file => file.name).join(', ') + (failed.length > 5 ? ` and ${failed.length - 5} more` : '');
-  say(!many ? last : failed.length ? `${sent} of ${files.length} sent. Not sent: ${names}. ${gone ? lost : ''}` : `${sent} files are in Downloads.`);
-  rest = failed;
-  $('again').hidden = !failed.length;
+  const names = failed.slice(0, 5).map(([file, why]) => file.name + why).join(', ') + (failed.length > 5 ? ` and ${failed.length - 5} more` : '');
+  say(!many ? last : !failed.length ? `${files.length} files are in Downloads.`
+    : `${files.length - failed.length} of ${files.length} sent. Not sent: ${names}.${gone ? ' ' + lost : ''}`);
+  failures = failed.length > 0;
+  rest = failed.map(([file]) => file).filter(file => file.size <= limit);
+  $('again').hidden = !rest.length;
 });
 $('again').onclick = () => sendFiles(rest);
 $('pick').onclick = () => $('files').click();

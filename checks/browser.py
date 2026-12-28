@@ -41,8 +41,8 @@ class Browser:
             if m.get("id")==s.number:
                 if "error" in m: raise RuntimeError(f"{method}: {m['error']}")
                 return m["result"]
-            if m["method"]=="Page.javascriptDialogOpening": s.said.append(m["params"]["message"]); s.answer()
-            if m["method"]=="Runtime.exceptionThrown": s.said.append("ERROR "+json.dumps(m["params"])[:600])
+            if m.get("method")=="Page.javascriptDialogOpening": s.said.append(m["params"]["message"]); s.answer()
+            if m.get("method")=="Runtime.exceptionThrown": s.said.append("ERROR "+json.dumps(m["params"])[:600])
     reply=True; words=""
     def answer(s):  # what a person does with a question in a window of its own
         data=json.dumps({"id":0,"method":"Page.handleJavaScriptDialog","params":{"accept":s.reply,"promptText":s.words}}).encode(); n=len(data)
