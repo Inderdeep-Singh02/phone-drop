@@ -13,8 +13,8 @@ try:
     n=len(a.state()["waiting"]); check("says no to a folder, a missing and an empty file",[give(a.port,a.data,x) for x in (mine/"folder",mine/"gone.txt",mine/"empty.txt")]==[1,1,1] and len(a.state()["waiting"])==n)
     a.page("in-menus/off"); check("the switch takes it out",not link.exists() and not a.state()["inMenus"]); a.p.kill(); a.p.wait()
     late=c.App(8786,"--no-clipboard","--menus",str(menus)); shutil.copy(a.data/"menus.txt",late.data/"menus.txt"); late.page("in-menus/off"); late.p.kill(); late.p.wait()
-    late.p=subprocess.Popen([EXE,"--tray","--port","8786","--data",str(late.data),"--menus",str(menus),"--no-clipboard"]); time.sleep(1.5); check("and it stays out",not link.exists() and not late.state()["inMenus"]); late.page("in-menus/on"); check("until it's wanted again",link.exists()); late.p.kill(); late.p.wait()
-    late.p=subprocess.Popen([EXE,"--port","8786","--data",str(late.data),"--menus",str(menus),"--no-clipboard",str(two)])
+    late.p=subprocess.Popen([EXE,"--tray","--port",str(late.port),"--data",str(late.data),"--menus",str(menus),"--no-clipboard"]); time.sleep(1.5); check("and it stays out",not link.exists() and not late.state()["inMenus"]); late.page("in-menus/on"); check("until it's wanted again",link.exists()); late.p.kill(); late.p.wait()
+    late.p=subprocess.Popen([EXE,"--port",str(late.port),"--data",str(late.data),"--menus",str(menus),"--no-clipboard",str(two)])
     for _ in range(60):
         time.sleep(.1)
         try:

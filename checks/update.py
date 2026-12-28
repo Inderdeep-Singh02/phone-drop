@@ -3,7 +3,7 @@
 import common as c, functools, http.server, os, pathlib, re, shutil, subprocess, tempfile, threading, time
 from common import check
 root=pathlib.Path(__file__).resolve().parents[1]; work=pathlib.Path(tempfile.mkdtemp(prefix="phonedrop_update_")); src=work/"src_copy"; web=work/"web"; program=work/"program"/"PhoneDrop.exe"
-target=pathlib.Path(os.environ.get("CARGO_TARGET_DIR") or work/"target"); PORT=8783; WEB=8784; OLD,NEW="9.8.0","9.10.0"
+target=pathlib.Path(os.environ.get("CARGO_TARGET_DIR") or work/"target"); PORT=8783; WEB=8784+c.SHIFT; OLD,NEW="9.8.0","9.10.0"
 env={**os.environ,"CARGO_TARGET_DIR":str(target),"SIGNING_KEY_FILE":str(work/"key.txt")}
 def cargo(*what):
     r=subprocess.run(["cargo",*what],cwd=src,env=env,capture_output=True,text=True,encoding="utf-8",errors="replace")

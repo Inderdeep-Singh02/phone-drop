@@ -3,10 +3,11 @@
 import http.client, io, json, subprocess, sys, time, pathlib, os, shutil, tempfile
 from scan import scan
 EXE = os.environ.get("PHONE_DROP") or str(pathlib.Path(__file__).resolve().parents[1]/"target"/"release"/"PhoneDrop.exe")
+SHIFT = int(os.environ.get("PHONE_DROP_PORTS", 0))  # added to every port, so that two sets of checks can run at once
 PHONE = "127.0.0.2"  # a pretend network, so nothing is opened on the real one
 class App:
     def __init__(s, port, *flags, approved=True):
-        s.port=port; s.data=pathlib.Path(tempfile.mkdtemp(prefix="phonedrop_"))
+        port+=SHIFT; s.port=port; s.data=pathlib.Path(tempfile.mkdtemp(prefix="phonedrop_"))
         if approved: (s.data/"networks.json").write_text('{"test": "Test network"}')
         s.p=subprocess.Popen([EXE,"--tray","--port",str(port),"--data",str(s.data),"--save-to",str(s.data/"files"),"--pretend-network",PHONE,*flags])
         for _ in range(100):
