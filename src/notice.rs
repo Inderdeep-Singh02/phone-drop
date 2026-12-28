@@ -1,6 +1,8 @@
 //! The small message in the corner: something was sent without the page, or there is a newer version.
 
 use std::path::Path;
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
@@ -25,6 +27,21 @@ pub fn show(told: &Told, page: &str, data: &Path) {
         Err(why) => ("Not sent to your phone", why.clone()),
     };
     say(title, &text, page, data);
+}
+
+/// Says that it is being added, if that takes more than a moment.
+pub fn while_busy<T>(what: &str, page: &str, data: &Path, work: impl FnOnce() -> T) -> T {
+    let (done, is_done) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            if is_done.recv_timeout(Duration::from_secs(1)) == Err(RecvTimeoutError::Timeout) {
+                say("Getting it ready for your phone", &format!("{what}\nYou'll see a message when it's ready."), page, data);
+            }
+        });
+        let result = work();
+        drop(done);
+        result
+    })
 }
 
 fn say(title: &str, text: &str, page: &str, data: &Path) {

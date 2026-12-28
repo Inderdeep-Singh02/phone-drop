@@ -17,6 +17,7 @@ const CODE_LASTS: Duration = Duration::from_secs(10 * 60);
 const ASKS_AGAIN: Duration = Duration::from_secs(60);
 /// Seconds between notes of when a phone was here.
 const NOTED: f64 = 300.0;
+const LONGEST_NAME: usize = 40;
 
 #[derive(Serialize, Deserialize)]
 pub struct Phone {
@@ -25,6 +26,9 @@ pub struct Phone {
     pub name: String,
     pub linked: f64,
     pub used: f64,
+    /// Whether what is sent now is for this one only. At most one is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chosen: bool,
 }
 
 struct Used {
@@ -109,6 +113,39 @@ impl Phones {
         true
     }
 
+    /// The phone with this key.
+    pub fn whose(&self, key: &str) -> Option<&Phone> {
+        self.list.iter().fold(None, |found, phone| if same(&phone.key, key) { Some(phone) } else { found })
+    }
+
+    /// The only phone that gets what is sent now. None if it is for any, as always with a single one.
+    pub fn chosen(&self) -> Option<&Phone> {
+        self.list.iter().find(|phone| phone.chosen && self.list.len() > 1)
+    }
+
+    /// Whichever phone comes first gets it, if there is none with this id.
+    pub fn choose(&mut self, id: &str) -> std::io::Result<()> {
+        self.list.iter_mut().for_each(|phone| phone.chosen = phone.id == id);
+        self.save()
+    }
+
+    /// False if nothing is left of the name.
+    pub fn rename(&mut self, id: &str, name: &str) -> std::io::Result<bool> {
+        let name: String = name.split(|letter: char| letter.is_control() || letter == ' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+        let name: String = name.chars().take(LONGEST_NAME).collect();
+        if name.is_empty() {
+            return Ok(false);
+        }
+        self.list.iter_mut().filter(|phone| phone.id == id).for_each(|phone| phone.name = name.clone());
+        self.save().map(|()| true)
+    }
+
+    /// The second iPhone is "iPhone 2".
+    fn free_name(&self, name: &str) -> String {
+        let is_free = |name: &String| self.list.iter().all(|phone| phone.name != *name);
+        std::iter::once(name.to_string()).chain((2..).map(|number| format!("{name} {number}"))).find(is_free).unwrap()
+    }
+
     /// Links a phone that has the code. Returns the key it uses from now on.
     pub fn link(&mut self, code: &str, by: IpAddr, name: &str) -> std::io::Result<Option<String>> {
         if let Some(last) = &self.last
@@ -124,7 +161,7 @@ impl Phones {
             return Ok(None);
         }
         let (key, at) = (new_key()?, host::now());
-        self.list.push(Phone { id: host::random_id()?, key: key.clone(), name: name.into(), linked: at, used: at });
+        self.list.push(Phone { id: host::random_id()?, key: key.clone(), name: self.free_name(name), linked: at, used: at, chosen: false });
         if let Err(error) = self.save() {
             self.list.pop();
             return Err(error);
@@ -136,6 +173,9 @@ impl Phones {
 
     pub fn remove(&mut self, id: &str) -> std::io::Result<()> {
         self.list.retain(|phone| phone.id != id);
+        if self.list.len() < 2 {
+            self.list.iter_mut().for_each(|phone| phone.chosen = false); // there is nothing to choose
+        }
         self.save()
     }
 }
@@ -181,6 +221,35 @@ mod tests {
         assert!(!Phones::open(&file).know(&key), "removed for good");
         std::fs::write(&file, "damaged").unwrap();
         assert!(!Phones::open(&file).know(&second));
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn one_of_several_can_be_chosen() {
+        let file = std::env::temp_dir().join(format!("phone_drop_{}.json", host::random_id().unwrap()));
+        // The way 0.2.0 wrote it.
+        let old = |id: &str| format!(r#"{{ "id": "{id}", "key": "key{id}", "name": "iPhone", "linked": 1798293626.5, "used": 1798293626.5 }}"#);
+        std::fs::write(&file, format!("[{}, {}]", old("1"), old("2"))).unwrap();
+        let mut phones = Phones::open(&file);
+        assert!(phones.whose("key2").unwrap().id == "2" && phones.whose("key3").is_none() && phones.chosen().is_none());
+        phones.choose("2").unwrap();
+        assert!(phones.rename("2", " Mum\u{7}'s \n iPhone ").unwrap() && !phones.rename("2", " \n").unwrap());
+        let mut phones = Phones::open(&file);
+        assert_eq!(phones.chosen().unwrap().name, "Mum 's iPhone");
+        phones.choose("any").unwrap();
+        assert!(phones.chosen().is_none());
+
+        let code = phones.code().unwrap();
+        phones.link(&code, IpAddr::from([192, 168, 0, 2]), "iPhone").unwrap().unwrap();
+        assert_eq!(phones.list[2].name, "iPhone 2");
+        let third = phones.list[2].id.clone();
+        phones.choose(&third).unwrap();
+        phones.remove(&third).unwrap();
+        assert!(phones.chosen().is_none(), "the chosen one was taken off the list");
+        phones.choose("1").unwrap();
+        phones.remove("2").unwrap();
+        assert!(phones.chosen().is_none() && !phones.list[0].chosen, "there is only one left");
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("chosen"));
         std::fs::remove_file(file).unwrap();
     }
 

@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use std::time::SystemTime;
 
 use tray_icon::{Icon, TrayIconBuilder};
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, FILETIME, GetLastError, HANDLE, LPARAM, SYSTEMTIME, WPARAM};
 use windows::Win32::NetworkManagement::IpHelper::{MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW, NotifyUnicastIpAddressChange};
 use windows::Win32::Networking::WinSock::AF_INET;
 use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
@@ -14,6 +14,7 @@ use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::*;
+use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
@@ -236,8 +237,28 @@ pub fn now() -> f64 {
 
 /// Year, month, day, hour, minute and second.
 pub fn local_time() -> [u16; 6] {
-    let now = unsafe { GetLocalTime() };
-    [now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond]
+    parts_of(unsafe { GetLocalTime() })
+}
+
+fn parts_of(time: SYSTEMTIME) -> [u16; 6] {
+    [time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond]
+}
+
+/// Windows counts from 1601.
+const UNTIL_1970: f64 = 11_644_473_600.0;
+
+/// Seconds since 1970, from the way Windows keeps the time of a file.
+pub fn seconds(ticks: u64) -> f64 {
+    ticks as f64 / 1e7 - UNTIL_1970
+}
+
+/// The same for another time, in seconds since 1970, with the clock of that day.
+pub fn local_time_of(at: f64) -> [u16; 6] {
+    let ticks = ((at + UNTIL_1970) * 1e7) as u64;
+    let file_time = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let (mut time, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    let known = unsafe { FileTimeToSystemTime(&file_time, &mut time).and_then(|()| SystemTimeToTzSpecificLocalTime(None, &time, &mut local)) };
+    if known.is_ok() { parts_of(local) } else { local_time() }
 }
 
 static MOVED: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();

@@ -22,7 +22,7 @@
   button:hover, button[aria-expanded=true] { border-color: var(--accent); }
   button.main { background: var(--accent); border-color: var(--accent); color: var(--on); font-weight: 600; }
   button:disabled { opacity: .5; cursor: default; }
-  button:focus-visible, summary:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button:focus-visible, summary:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 12px; }
   .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .grow { margin-right: auto; overflow-wrap: anywhere; min-width: 0; }
@@ -54,6 +54,9 @@
   #trouble { color: #b3261e; } @media (prefers-color-scheme: dark) { #trouble { color: #ffb4ab; } }
   summary { cursor: pointer; }
   label { cursor: pointer; }
+  select { font: inherit; font-size: 14px; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; max-width: 260px; }
+  .head h2 { margin-right: auto; } .head { margin-bottom: 10px; } .head h2 { margin-bottom: 0; }
+  .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -61,6 +64,7 @@
   <div class="top">
     <header><h1>Phone Drop</h1><button id="folder">Open Downloads</button><button id="open-settings" aria-expanded="false" aria-controls="settings">Settings</button></header>
     <p id="trouble" role="alert" hidden></p>
+    <p id="said" class="spoken" role="status"></p>
   </div>
 
   <section class="card" id="news" role="status" hidden></section>
@@ -87,7 +91,7 @@
   </section>
 
   <section id="send">
-    <h2>Send to phone</h2>
+    <div class="row head"><h2>Send to phone</h2><label class="soft" id="whom" hidden>For <select id="to"></select></label></div>
     <div class="card" id="box">
       <textarea id="text" placeholder="Type or paste text, or drop files here" aria-label="Text to send"></textarea>
       <div class="row"><span class="soft grow" id="hint"></span>
@@ -109,7 +113,7 @@ const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.crea
 const clock = at => new Date(at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const day = at => new Date(at * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e9).toFixed(1) + ' GB';
-let shown = {}, wantCode = false, busy = false, blocked = false, codeFor = null, phones = null, off = false, all = false, version = null, restarting = 0;
+let shown = {}, wantCode = false, busy = false, blocked = false, codeFor = null, phones = null, off = false, all = false, version = null, restarting = 0, limit = Infinity;
 const NEWEST = 5, opened = new Set();
 
 function trouble(text) { $('trouble').textContent = text || ''; $('trouble').hidden = !text; }
@@ -120,13 +124,19 @@ async function act(action, body) {
   await refresh();
   return !!res && res.ok;
 }
+// For screen readers, where something only changes on the page.
+const tell = text => $('said').textContent = text;
 async function flash(button, action, done) {
   if (!await act(action)) return;
   const old = button.textContent;
   button.textContent = done;
-  setTimeout(() => button.textContent = old, 1200);
+  tell(done);
+  setTimeout(() => { button.textContent = old; tell(''); }, 1200);
 }
-const button = (text, click, more = {}) => el('button', { textContent: text, onclick: e => click(e.currentTarget), ...more });
+// `about` is the thing that a button belongs to, for people who can't see what it stands next to.
+const button = (text, click, { about, ...more } = {}) =>
+  el('button', { textContent: text, onclick: e => click(e.currentTarget), ...(about && { ariaLabel: `${text}: ${about}` }), ...more });
+const start = text => { const words = text.trim().replace(/\s+/g, ' '); return words.length > 60 ? words.slice(0, 60) + '…' : words; };
 
 // Only redraws a part when it changed, so nothing jumps or loses focus.
 function draw(id, data, make) {
@@ -137,7 +147,7 @@ function draw(id, data, make) {
 }
 
 function received(item) {
-  const text = item.kind === 'text', what = el('div', { className: 'what' }), row = el('div', { className: 'row' });
+  const text = item.kind === 'text', what = el('div', { className: 'what' }), row = el('div', { className: 'row' }), label = { about: text ? start(item.text) : item.name };
   const about = el('div', { className: 'soft', textContent: day(item.at) + (item.missing ? ' · moved or deleted' : text ? '' : ' · ' + size(item.size)) });
   let sign = '';
   if (text) {
@@ -147,38 +157,45 @@ function received(item) {
       const open = !words.classList.toggle('short');
       opened[open ? 'add' : 'delete'](item.id);
       b.textContent = open ? 'Less' : 'More';
-    }));
+      b.ariaLabel = `${b.textContent}: ${label.about}`;
+    }, label));
   } else {
     what.append(el('div', { className: 'name', textContent: item.name, title: item.name }), about);
     sign = item.kind === 'image' && !item.missing
       ? el('a', { className: 'sign', href: '/file/' + item.id, target: '_blank', title: 'See it in full' }, el('img', { src: '/file/' + item.id, alt: item.name, loading: 'lazy' }))
       : el('span', { className: 'sign', textContent: (/\.([^.]{1,4})$/.exec(item.name)?.[1] || 'file').toUpperCase(), ariaHidden: 'true' });
   }
-  if (!text && !item.missing) row.append(button('Show in folder', b => flash(b, 'show/' + item.id, 'Opened')));
-  if (!item.missing) row.append(button('Copy', b => flash(b, 'copy/' + item.id, 'Copied')));
-  row.append(text ? button('Delete', () => confirm('Delete this text? It cannot be undone.') && act('remove/' + item.id))
-    : button('Remove', () => act('remove/' + item.id), { title: 'Takes it off this list. The file stays where it is.' }));
+  if (!text && !item.missing) row.append(button('Show in folder', b => flash(b, 'show/' + item.id, 'Opened'), label));
+  if (!item.missing) row.append(button('Copy', b => flash(b, 'copy/' + item.id, 'Copied'), label));
+  row.append(text ? button('Delete', () => confirm('Delete this text? It cannot be undone.') && act('remove/' + item.id), label)
+    : button('Remove', () => act('remove/' + item.id), { title: 'Takes it off this list. The file stays where it is.', ...label }));
   return el('article', { className: 'item' }, sign, what, row);
 }
 
-function waits(item) {
-  const about = item.collected ? 'Collected ' + clock(item.collected) : 'Waiting';
+// `names` are those of the phones, if there are several.
+function waits(item, names) {
+  const about = item.collected ? 'Collected ' + clock(item.collected) + (names[item.by] ? ' by ' + names[item.by] : '')
+    : 'Waiting' + (names[item.to] ? ' for ' + names[item.to] : ''), label = { about: start(item.name) };
   return el('div', { className: 'line' },
     el('span', { className: 'grow', textContent: item.name, title: item.kind === 'text' ? '' : item.name }),
     el('span', { className: 'soft', textContent: item.kind === 'text' ? about : size(item.size) + ' · ' + about }),
-    ...(item.collected ? [button('Send again', () => act('send-again/' + item.id))] : []),
-    button('Remove', () => act('unsend/' + item.id)));
+    ...(item.collected ? [button('Send again', () => act('send-again/' + item.id), label)] : []),
+    button('Remove', () => act('unsend/' + item.id), label));
 }
 
 const network = n => el('div', { className: 'line' },
   el('span', { className: 'grow', textContent: n.name + (n.here ? '' : ' (not here now)') }),
-  n.approved ? button('Stop using', () => act('disapprove/' + encodeURIComponent(n.id)))
-    : button('Approve', () => act('approve/' + encodeURIComponent(n.id))));
+  n.approved ? button('Stop using', () => act('disapprove/' + encodeURIComponent(n.id)), { about: n.name })
+    : button('Approve', () => act('approve/' + encodeURIComponent(n.id)), { about: n.name }));
 
 const phone = p => el('div', { className: 'line' },
   el('span', { className: 'grow', textContent: p.name }),
   el('span', { className: 'soft', textContent: 'Last here ' + day(p.used), title: 'Linked ' + day(p.linked) }),
-  button('Remove', () => confirm('This phone can no longer send or get anything until you link it again. Continue?') && act('unlink/' + p.id)));
+  button('Rename', () => { const name = prompt('What do you want to call this phone?', p.name); if (name?.trim()) act('rename/' + p.id, name); }, { about: p.name }),
+  button('Remove', () => confirm('This phone can no longer send or get anything until you link it again. Continue?') && act('unlink/' + p.id), { about: p.name }));
+
+const choices = phones => [el('option', { value: 'any', textContent: 'Any phone' }), ...phones.map(p => el('option', { value: p.id,
+  textContent: p.name + (phones.some(other => other !== p && other.name === p.name) ? ` (last here ${day(p.used)})` : '') }))];
 
 // One click does everything that is needed on this side.
 async function turnOn(id) {
@@ -240,10 +257,15 @@ async function refresh() {
   draw('here', { networks: approved ? [] : here, blocked: approved && blocked, none: !here.length, busy }, setUp);
   draw('networks', now.networks, list => list.map(network));
   draw('phones', now.phones, list => list.map(phone));
-  $('hint').textContent = 'Then run Phone Drop on your phone.';
+  const several = now.phones.length > 1, chosen = now.phones.find(p => p.chosen), names = several ? Object.fromEntries(now.phones.map(p => [p.id, p.name])) : {};
+  $('whom').hidden = !several;
+  draw('to', several ? now.phones.map(({ id, name, used }) => ({ id, name, used })) : [], choices);
+  $('to').value = chosen ? chosen.id : 'any';
+  $('hint').textContent = `Then run Phone Drop on ${chosen ? chosen.name : 'your phone'}.`;
+  limit = now.limit;
   draw('faster', { keys: now.keys, menus: now.inMenus }, faster);
   $('faster').hidden = now.waiting.length > 0;
-  draw('waiting', now.waiting, list => list.map(waits));
+  draw('waiting', { items: now.waiting, names }, ({ items, names }) => items.map(item => waits(item, names)));
   draw('items', all ? now.items : now.items.slice(0, NEWEST), list => list.length ? list.map(received)
     : [el('p', { className: 'soft', textContent: 'Nothing yet. What you send from your phone shows up here.' })]);
   $('more').hidden = now.items.length <= NEWEST;
@@ -252,20 +274,121 @@ async function refresh() {
   $('menus').checked = now.inMenus;
 }
 
-async function sendFiles(files) {
-  for (const file of files) {
-    $('add').disabled = $('pick').disabled = true;
-    $('add').textContent = 'Adding…';
-    const ok = await act('send/file/' + encodeURIComponent(file.name), file);
-    $('add').disabled = $('pick').disabled = false;
-    $('add').textContent = 'Send';
-    if (!ok) break;
+// ----- Adding files. A folder becomes a ZIP with the folder in it.
+
+const answer = (from, method) => new Promise((ok, no) => from[method](ok, no));
+const table = Uint32Array.from({ length: 256 }, (_, n) => { for (let bit = 8; bit--;) n = n & 1 ? n >>> 1 ^ 0xedb88320 : n >>> 1; return n; });
+async function sumOf(file, read) {
+  const reader = file.stream().getReader();
+  let sum = -1;
+  for (let part; (part = await reader.read()).value;) {
+    for (let at = 0, bytes = part.value; at < bytes.length; at++) sum = table[(sum ^ bytes[at]) & 255] ^ sum >>> 8;
+    read(part.value.length);
+  }
+  return ~sum >>> 0;
+}
+
+// Numbers as [how many bytes, number], the lowest byte first.
+function numbers(...list) {
+  const view = new DataView(new ArrayBuffer(list.reduce((sum, [bytes]) => sum + bytes, 0)));
+  let at = 0;
+  for (const [bytes, number] of list) {
+    if (bytes === 8) view.setBigUint64(at, BigInt(number), true); else view[bytes === 4 ? 'setUint32' : 'setUint16'](at, number, true);
+    at += bytes;
+  }
+  return view;
+}
+
+async function contents(folder, path, found, without) {
+  found.push({ path: path + '/' });
+  const reader = folder.createReader();
+  for (let some; (some = await answer(reader, 'readEntries')).length;) for (const one of some) {
+    if (/^(desktop\.ini|thumbs\.db)$/i.test(one.name)) continue;
+    try {
+      if (one.isDirectory) await contents(one, `${path}/${one.name}`, found, without);
+      else found.push({ path: `${path}/${one.name}`, file: await answer(one, 'file') });
+    } catch { without.push([one.name, `${one.name} can't be read.`]); }
   }
 }
 
+// The browser reads the files only when it sends them, so even a large folder needs little memory.
+async function zip(folder, progress) {
+  const found = [], without = [], parts = [], list = [], big = 0xffffffff, name = folder.name.replace(/[:\\/]/g, '') + '.zip';
+  await contents(folder, folder.name.replace(/[:\\/]/g, ''), found, without);
+  const all = found.reduce((sum, { file }) => sum + (file ? file.size : 0), 0);
+  if (all > limit) return { name: folder.name, size: all };
+  let at = 0, read = 0;
+  const add = (to, ...more) => { for (const part of more) { to.push(part); if (to === parts) at += part.byteLength ?? part.size; } };
+  for (const { path, file } of found) {
+    let sum = 0;
+    try { if (file) sum = await sumOf(file, bytes => progress((read += bytes) / all)); }
+    catch { without.push([file.name, `${file.name} can't be read.`]); continue; }
+    const words = new TextEncoder().encode(path), size = file ? file.size : 0, from = at, when = new Date(file ? file.lastModified : Date.now());
+    const large = numbers => numbers.length ? [[2, 1], [2, 8 * numbers.length], ...numbers.map(number => [8, number])] : [];
+    const about = [[2, size < big ? 20 : 45], [2, 2048], [2, 0], [2, when.getHours() << 11 | when.getMinutes() << 5 | when.getSeconds() >> 1],
+      [2, Math.max(0, when.getFullYear() - 1980) << 9 | when.getMonth() + 1 << 5 | when.getDate()], [4, sum], [4, Math.min(size, big)], [4, Math.min(size, big)], [2, words.length]];
+    const sizes = size < big ? [] : [size, size], more = from < big ? sizes : [...sizes, from];
+    add(parts, numbers([4, 0x04034b50], ...about, [2, sizes.length && 20]), words, numbers(...large(sizes)), ...(file ? [file] : []));
+    add(list, numbers([4, 0x02014b50], [2, 45], ...about, [2, more.length && 4 + 8 * more.length], [2, 0], [2, 0], [2, 0], [4, file ? 0 : 16], [4, Math.min(from, big)]),
+      words, numbers(...large(more)));
+  }
+  const count = list.length / 3, from = at, long = list.reduce((sum, part) => sum + part.byteLength, 0);
+  add(parts, ...list);
+  if (count >= 65535 || from >= big) add(parts, numbers([4, 0x06064b50], [8, 44], [2, 45], [2, 45], [4, 0], [4, 0], [8, count], [8, count], [8, long], [8, from],
+    [4, 0x07064b50], [4, 0], [8, from + long], [4, 1]));
+  add(parts, numbers([4, 0x06054b50], [2, 0], [2, 0], [2, Math.min(count, 65535)], [2, Math.min(count, 65535)], [4, long], [4, Math.min(from, big)], [2, 0]));
+  return { name, size: at, data: new Blob(parts), without };
+}
+
+// Says why it didn't work, or null if there was no answer. Not with fetch, because that doesn't say how far it is.
+const upload = (name, data, progress) => new Promise(done => {
+  const call = new XMLHttpRequest();
+  call.open('POST', '/api/send/file/' + encodeURIComponent(name));
+  call.setRequestHeader('X-Phone-Drop', '1');
+  call.upload.onprogress = e => progress(e.loaded / e.total);
+  call.onload = () => done(call.status === 200 ? '' : call.responseText || `${name} was not added.`);
+  call.onerror = () => done(null);
+  call.send(data);
+});
+
+async function add(things) {
+  const left = [], old = $('add').textContent;
+  let running = true;
+  $('add').disabled = $('pick').disabled = true;
+  trouble('');
+  for (const [at, thing] of things.entries()) {
+    const show = part => $('add').textContent = `Adding${things.length > 1 ? ` ${at + 1} of ${things.length}` : ''}…` + (part ? ` ${Math.floor(part * 100)}%` : '');
+    show(0);
+    const { name, size, data = thing, without = [] } = !thing.isDirectory ? thing
+      : await zip(thing, part => show(part / 2)).catch(() => ({ name: thing.name, size: 0, data: null }));
+    left.push(...without);
+    // A small one is there before anyone could read a number.
+    const progress = part => { if (size > 2e7) show(thing.isDirectory ? .5 + part / 2 : part); };
+    let why = size > limit ? `${name} is larger than ${Math.floor(limit / 2 ** 30)} GB.` : !data ? null : await upload(name, data, progress);
+    if (why === null) {
+      running = !!await fetch('/api/state').catch(() => null);
+      why = `${name} can't be read.`;
+    }
+    if (!running) break;
+    if (why) left.push([name, why]);
+  }
+  $('add').disabled = $('pick').disabled = false;
+  $('add').textContent = old;
+  await refresh();
+  const more = left.length > 3 ? ` and ${left.length - 3} more` : '';
+  if (left.length && running) trouble(left.length === 1 ? left[0][1] : `Not added: ${left.slice(0, 3).map(([name]) => name).join(', ')}${more}. ${left[0][1]}`);
+  if (running && !left.length) tell('Added');
+}
+let adding = Promise.resolve();
+const sendFiles = things => adding = adding.then(() => add(things)).catch(() => {}); // one after the other
+
+// Whether something is a folder can only be asked right away.
+const thingsIn = data => [...data.items].filter(item => item.kind === 'file')
+  .map(item => { const entry = item.webkitGetAsEntry?.(); return entry?.isDirectory ? entry : item.getAsFile(); }).filter(thing => thing);
+
 $('add').onclick = async () => { const text = $('text').value; if (text.trim() && await act('send/text', text)) $('text').value = ''; $('text').focus(); };
 $('text').onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('add').click(); };
-$('text').onpaste = e => { const files = [...e.clipboardData.files]; if (files.length) { e.preventDefault(); sendFiles(files); } };
+$('text').onpaste = e => { const files = thingsIn(e.clipboardData); if (files.length) { e.preventDefault(); sendFiles(files); } };
 $('pick').onclick = () => $('files').click();
 $('files').onchange = async e => { await sendFiles([...e.target.files]); e.target.value = ''; };
 // Dropping anywhere works, so a near miss doesn't open the file instead.
@@ -276,8 +399,10 @@ addEventListener('dragleave', e => { if (hasFiles(e) && --inside <= 0) { inside 
 addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
 addEventListener('drop', e => {
   inside = 0; $('box').classList.remove('over');
-  if (e.dataTransfer.files.length) { e.preventDefault(); sendFiles([...e.dataTransfer.files]); }
+  const files = thingsIn(e.dataTransfer);
+  if (files.length) { e.preventDefault(); sendFiles(files); }
 });
+$('to').onchange = e => act('send-to/' + e.target.value);
 $('folder').onclick = () => act('folder');
 $('start').onchange = e => act('start-by-itself/' + (e.target.checked ? 'on' : 'off'));
 function settings(open) { $('settings').hidden = !open; $('open-settings').ariaExpanded = open; if (open) scrollTo({ top: 0 }); }

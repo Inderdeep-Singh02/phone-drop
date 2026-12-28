@@ -44,3 +44,7 @@ def check(name,ok,info=""):
 def done(name): print(f"{name}: {passed} passed, {fails} failed")
 def pic(fmt,size=(400,300)):
     from PIL import Image; i=Image.new("RGB",size,(200,30,30)); i.paste((30,30,200),(size[0]//2,0,*size)); b=io.BytesIO(); i.save(b,fmt); return b.getvalue()
+def movie(size=0,codec="avc1",sound=None):  # an MP4 with nothing to see, as large as it has to be
+    box=lambda name,*parts: (8+sum(map(len,parts))).to_bytes(4,"big")+name.encode()+b"".join(parts)
+    track=lambda kind,codec: box("trak",box("mdia",box("hdlr",bytes(8),kind.encode(),bytes(12)),box("minf",box("stbl",box("stsd",bytes(7),b"\1",box(codec,bytes(20)))))))
+    return box("ftyp",b"isom",bytes(4))+box("mdat",os.urandom(size))+box("moov",track("vide",codec),*([track("soun",sound)] if sound else []))

@@ -16,11 +16,13 @@ mod news;
 mod notice;
 mod outbox;
 mod phones;
+mod photos;
 mod picture;
 mod places;
 mod send;
 mod server;
 mod update;
+mod zip;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -82,10 +84,12 @@ fn main() {
     let send = {
         let (page, data) = (page.clone(), data.clone());
         move |files: &[PathBuf]| {
-            let told = if files.is_empty() { send::copied(port, &data.join("tmp")) } else { send::files(port, files) };
-            if for_real {
-                notice::show(&told, &page, &data);
+            let work = || if files.is_empty() { send::copied(port, &data.join("tmp")) } else { send::files(port, files) };
+            if !for_real {
+                return work().is_ok();
             }
+            let told = notice::while_busy(&send::names_of(files), &page, &data, work);
+            notice::show(&told, &page, &data);
             told.is_ok()
         }
     };

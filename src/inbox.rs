@@ -279,6 +279,13 @@ fn split_name(name: &str) -> (&str, &str) {
     }
 }
 
+/// The name, or with a number if that one is taken.
+pub fn free_name(name: &str, is_taken: impl Fn(&str) -> bool) -> String {
+    let (stem, ending) = split_name(name);
+    let numbered = (2..).map(|number| format!("{stem} ({number}){ending}"));
+    std::iter::once(name.to_string()).chain(numbered).find(|name| !is_taken(name)).unwrap()
+}
+
 /// What browsers do with a download: Windows then warns before it runs a program from somewhere else, and
 /// Office opens a document without running what is inside. Photos, videos and sound need no such care.
 fn mark_as_received(path: &Path) {

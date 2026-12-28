@@ -7,7 +7,7 @@
 //! On any other network nothing is listening.
 
 use std::collections::{HashMap, HashSet};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read, SeekFrom};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -29,26 +29,29 @@ use futures_util::stream::unfold;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::json;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::inbox::{Inbox, safe_name};
+use crate::inbox::{Inbox, free_name, safe_name};
 use crate::journal::log;
 use crate::networks::{Approved, Network};
 use crate::outbox::{Outbox, Waiting};
 use crate::phones::{Phones, name_of};
 use crate::places::Places;
 use crate::update::{Tell, Updates};
+use crate::zip::{Entry, Zip};
 use crate::{autostart, firewall, here, host, picture};
 
-const LARGEST: u64 = 5 << 30;
+pub const LARGEST: u64 = 5 << 30;
 /// Never fill the disk completely.
 const SPARE: u64 = 1 << 30;
 /// Seconds in which running the Shortcut means "send the screenshot I just took".
 const FRESH: i64 = 120;
+/// Longer texts go to the phone as a file. Few apps there take one that long, and a page shows it slowly.
+const LONGEST_TEXT: u64 = 1 << 20;
 /// How long an upload may stand still.
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -360,6 +363,7 @@ impl App {
             .route("/{key}/collect", get(collect))
             .route("/{key}/get", get(collect_files))
             .route("/{key}/waiting/{id}/{name}", get(collect_file))
+            .route("/{key}/all/{name}", get(collect_all))
             .route("/{key}/box", get(phone_box))
             .route("/{key}/done/{id}", post(phone_done))
             .route_layer(from_fn_with_state(self.clone(), with_key))
@@ -426,6 +430,7 @@ async fn phone_page(headers: HeaderMap, UrlPath(key): UrlPath<String>) -> Respon
         _ => "Phone%20Drop.shortcut",
     };
     let page = PHONE_PAGE.replace("{{name}}", &escaped(&host::name())).replace("{{address}}", &escaped(&address));
+    let page = page.replace("{{limit}}", &LARGEST.to_string());
     Html(page.replace("{{link}}", &link).replace("{{add}}", add)).into_response()
 }
 
@@ -469,16 +474,34 @@ async fn from_phone(State(app): Shared, headers: HeaderMap, body: Body) -> Answe
 /// Marks things as collected once the phone has all of it.
 struct Receipt {
     app: Arc<App>,
+    /// The phone's id.
+    phone: String,
     ids: Vec<String>,
     /// Bytes still to go.
     left: u64,
+    /// Where the phone wanted to begin, and which bytes it got so far. Only for a single file.
+    part: Option<std::ops::Range<u64>>,
 }
 
 impl Drop for Receipt {
     fn drop(&mut self) {
-        if self.left == 0 {
-            self.app.outbox.collected(&self.ids);
+        match &self.part {
+            Some(part) => self.ids.iter().for_each(|id| self.app.outbox.had(id, part.clone(), &self.phone)),
+            None if self.left == 0 => self.app.outbox.collected(&self.ids, &self.phone),
+            None => {}
         }
+    }
+}
+
+impl App {
+    /// The id of the phone with this key.
+    fn phone(&self, key: &str) -> String {
+        self.now().phones.whose(key).map(|phone| phone.id.clone()).unwrap_or_default()
+    }
+
+    /// Who gets what is sent now, as id and name. None for whichever phone comes first.
+    fn for_whom(&self) -> Option<(String, String)> {
+        self.now().phones.chosen().map(|phone| (phone.id.clone(), phone.name.clone()))
     }
 }
 
@@ -523,7 +546,7 @@ async fn waiting(State(app): Shared, UrlPath(key): UrlPath<String>, headers: Hea
         "laptop": host::name(), "address": address, "pick": if is_new { screenshot } else { copied },
         "gets": { get: "yes" }, "shots": { screenshot: "yes" },
     });
-    if let Some(question) = app.outbox.question() {
+    if let Some(question) = app.outbox.question(&app.phone(&key)) {
         answer["question"] = question.into();
         answer["choices"] = if is_new { json!([get, screenshot, copied]) } else { json!([get, copied]) };
     }
@@ -532,19 +555,20 @@ async fn waiting(State(app): Shared, UrlPath(key): UrlPath<String>, headers: Hea
 
 /// Everything that is waiting: text as it is, and for the rest where to get it.
 async fn collect(State(app): Shared, UrlPath(key): UrlPath<String>, headers: HeaderMap) -> Response {
-    list_for(app, phone_address(&headers, &key), true)
+    list_for(app, &key, phone_address(&headers, &key), true)
 }
 
 /// The same with photos among the files, for a short Shortcut that people make themselves.
 async fn collect_files(State(app): Shared, UrlPath(key): UrlPath<String>, headers: HeaderMap) -> Response {
-    list_for(app, phone_address(&headers, &key), false)
+    list_for(app, &key, phone_address(&headers, &key), false)
 }
 
-fn list_for(app: Arc<App>, address: String, photos_apart: bool) -> Response {
+fn list_for(app: Arc<App>, key: &str, address: String, photos_apart: bool) -> Response {
+    let phone = app.phone(key);
     let place = |item: &Waiting| format!("{address}waiting/{}/{}", item.id, utf8_percent_encode(&item.name, IN_ADDRESS));
-    let (answer, texts) = app.outbox.list(place, photos_apart);
+    let (answer, texts) = app.outbox.list(&phone, place, photos_apart);
     let text = answer.to_string();
-    let receipt = Receipt { app, ids: texts, left: text.len() as u64 };
+    let receipt = Receipt { app, phone, ids: texts, left: text.len() as u64, part: None };
     let whole = unfold((Some(text), receipt), |(text, mut receipt)| async move {
         let text = text?;
         receipt.left = 0;
@@ -554,9 +578,8 @@ fn list_for(app: Arc<App>, address: String, photos_apart: bool) -> Response {
 }
 
 /// What the page on the phone lists. It does everything the Shortcut does, in any phone's browser.
-async fn phone_box(State(app): Shared) -> Response {
-    let rows = app.outbox.rows().into_iter().filter(|item| item.collected.is_none());
-    let rows = rows.map(|item| {
+async fn phone_box(State(app): Shared, UrlPath(key): UrlPath<String>) -> Response {
+    let rows = app.outbox.waiting_for(&app.phone(&key)).into_iter().map(|item| {
         let picture = item.path.is_some() && kind_of(&item.name).starts_with("image/");
         json!({ "id": item.id, "kind": item.kind, "name": item.name, "size": item.size, "picture": picture })
     });
@@ -565,18 +588,49 @@ async fn phone_box(State(app): Shared) -> Response {
 }
 
 /// Copied or saved by hand, which only the person knows.
-async fn phone_done(State(app): Shared, UrlPath((_, id)): UrlPath<(String, String)>) -> &'static str {
-    app.outbox.collected(&[id]);
+async fn phone_done(State(app): Shared, UrlPath((key, id)): UrlPath<(String, String)>) -> &'static str {
+    app.outbox.collected(&[id], &app.phone(&key));
     "ok"
 }
 
+/// Where to begin and end, if a browser goes on with a download or fetches a file in parts.
+fn part_of(headers: &HeaderMap, size: u64) -> Option<std::ops::Range<u64>> {
+    let (from, to) = headers.get(header::RANGE)?.to_str().ok()?.strip_prefix("bytes=")?.split_once('-')?;
+    let part = match (from.parse(), to.parse::<u64>()) {
+        (Ok(from), Ok(last)) => from..size.min(last.saturating_add(1)),
+        (Ok(from), Err(_)) if to.is_empty() => from..size,
+        (Err(_), Ok(last)) if from.is_empty() => size.saturating_sub(last)..size,
+        _ => return None,
+    };
+    (part.start < part.end).then_some(part)
+}
+
+fn download(name: &str, size: u64, body: Body) -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, kind_of(name).to_string()),
+        (header::CONTENT_LENGTH, size.to_string()),
+        (header::CONTENT_DISPOSITION, format!("attachment; filename*=UTF-8''{}", utf8_percent_encode(name, IN_ADDRESS))),
+    ];
+    (headers, body).into_response()
+}
+
 /// With "?look" it is only shown on the page, and still waits.
-async fn collect_file(State(app): Shared, UrlPath((_, id, _)): UrlPath<(String, String, String)>, uri: Uri) -> Answer {
-    let item = app.outbox.find(&id).ok_or_else(not_found)?;
+async fn collect_file(
+    State(app): Shared,
+    UrlPath((key, id, _)): UrlPath<(String, String, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Answer {
+    let phone = app.phone(&key);
+    let item = app.outbox.find(&id, &phone).ok_or_else(not_found)?;
     let path = item.path.ok_or_else(not_found)?;
-    let file = tokio::fs::File::open(path).await.map_err(|_| not_found())?;
-    let ids = if uri.query() == Some("look") { Vec::new() } else { vec![id] };
-    let receipt = Receipt { app, ids, left: item.size };
+    let mut file = tokio::fs::File::open(path).await.map_err(|_| not_found())?;
+    let asked = part_of(&headers, item.size);
+    let part = asked.clone().unwrap_or(0..item.size);
+    file.seek(SeekFrom::Start(part.start)).await.map_err(failed)?;
+    let size = part.end - part.start;
+    let ids = if uri.query() == Some("look") { Vec::new() } else { vec![id.clone()] };
+    let receipt = Receipt { app, phone, ids, left: size, part: Some(part.start..part.start) };
     let parts = unfold((file, receipt), |(mut file, mut receipt)| async move {
         if receipt.left == 0 {
             return None;
@@ -585,15 +639,55 @@ async fn collect_file(State(app): Shared, UrlPath((_, id, _)): UrlPath<(String, 
         let done = file.read_exact(&mut part).await;
         if done.is_ok() {
             receipt.left -= part.len() as u64;
+            if let Some(so_far) = &mut receipt.part {
+                so_far.end += part.len() as u64;
+            }
         }
         Some((done.map(|_| Bytes::from(part)), (file, receipt)))
     });
-    let headers = [
-        (header::CONTENT_TYPE, kind_of(&item.name).to_string()),
-        (header::CONTENT_LENGTH, item.size.to_string()),
-        (header::CONTENT_DISPOSITION, format!("attachment; filename*=UTF-8''{}", utf8_percent_encode(&item.name, IN_ADDRESS))),
-    ];
-    Ok((headers, Body::from_stream(parts)).into_response())
+    let mut answer = download(&item.name, size, Body::from_stream(parts));
+    // With these, a browser goes on where a download was interrupted. What an id stands for never changes.
+    answer.headers_mut().insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
+    answer.headers_mut().insert(header::ETAG, format!("\"{id}\"").parse().map_err(failed)?);
+    if asked.is_some() {
+        *answer.status_mut() = StatusCode::PARTIAL_CONTENT;
+        let place = format!("bytes {}-{}/{}", part.start, part.end - 1, item.size);
+        answer.headers_mut().insert(header::CONTENT_RANGE, place.parse().map_err(failed)?);
+    }
+    Ok(answer)
+}
+
+/// All photos and files as one ZIP, made while it is sent. They count as collected once all of it is there.
+async fn collect_all(State(app): Shared, UrlPath((key, name)): UrlPath<(String, String)>) -> Answer {
+    let phone = app.phone(&key);
+    let (mut entries, mut ids) = (Vec::<Entry>::new(), Vec::new());
+    for item in app.outbox.waiting_for(&phone).into_iter().rev().filter(|item| item.path.is_some()) {
+        let taken = |name: &str| entries.iter().any(|entry| entry.name.eq_ignore_ascii_case(name));
+        let name = free_name(&item.name, taken);
+        entries.push(Entry { name, path: item.path, size: item.size, sum: None, changed: host::local_time_of(item.at) });
+        ids.push(item.id);
+    }
+    if entries.is_empty() {
+        return Err(refuse(StatusCode::NOT_FOUND, "Nothing is waiting on the laptop."));
+    }
+    let zip = Zip::new(entries);
+    let size = zip.size();
+    let receipt = Receipt { app, phone, ids, left: size, part: None };
+    let parts = unfold((Some(zip), receipt), |(zip, mut receipt)| async move {
+        let mut zip = zip.filter(|_| receipt.left > 0)?;
+        let read = spawn_blocking(move || {
+            let mut part = Vec::new();
+            zip.by_ref().take(256 << 10).read_to_end(&mut part).map(|_| (zip, part))
+        });
+        Some(match read.await.unwrap_or_else(|error| Err(std::io::Error::other(error))) {
+            Ok((zip, part)) => {
+                receipt.left -= part.len() as u64;
+                (Ok(Bytes::from(part)), (Some(zip), receipt))
+            }
+            Err(error) => (Err(error), (None, receipt)),
+        })
+    });
+    Ok(download(&name, size, Body::from_stream(parts)))
 }
 
 /// The phone goes by this as much as by the name.
@@ -628,6 +722,7 @@ impl App {
             .route("/file/{id}", get(picture_file))
             .route("/api/send/text", post(send_text))
             .route("/api/send/file/{name}", post(send_file))
+            .route("/api/rename/{id}", post(rename))
             .route("/api/{action}", post(act))
             .route("/api/{action}/{id}", post(act_on))
             .fallback(async || not_found())
@@ -661,9 +756,15 @@ async fn state(State(app): Shared) -> Response {
         let away = now.approved.names.iter().filter(|(id, _)| !seen.contains(*id));
         rows.extend(away.map(|(id, name)| json!({ "id": id, "name": name, "here": false, "approved": true })));
         let phones = now.phones.list.iter();
-        let phones = phones.map(|phone| json!({ "id": phone.id, "name": phone.name, "linked": phone.linked, "used": phone.used }));
+        let chosen = now.phones.chosen().map(|phone| &phone.id);
+        let phones = phones.map(|phone| {
+            json!({ "id": phone.id, "name": phone.name, "linked": phone.linked, "used": phone.used, "chosen": chosen == Some(&phone.id) })
+        });
         (rows, now.blocked, serde_json::Value::from_iter(phones), code)
     };
+    let mut waiting = app.outbox.rows();
+    // The page asks often, and shows only how a text begins.
+    waiting.iter_mut().filter(|item| item.kind == "text").for_each(|item| item.name = item.name.chars().take(300).collect());
     let answer = json!({
         "name": host::name(),
         "networks": networks,
@@ -674,7 +775,8 @@ async fn state(State(app): Shared) -> Response {
         "inMenus": app.places.is_on(),
         "update": app.updates.for_page(),
         "keys": app.keys,
-        "waiting": app.outbox.rows(),
+        "limit": LARGEST,
+        "waiting": waiting,
         "items": app.inbox.rows(),
     });
     ([(header::CONTENT_TYPE, "application/json")], answer.to_string()).into_response()
@@ -706,19 +808,42 @@ async fn picture_file(State(app): Shared, UrlPath(id): UrlPath<String>) -> Answe
     Ok(([(header::CONTENT_TYPE, kind)], data).into_response())
 }
 
-async fn send_text(State(app): Shared, text: String) -> Answer {
+/// Says who gets it, if that is only one of several phones.
+fn added(to: Option<String>) -> Response {
+    to.map_or("ok".into(), |name| format!("for {name}")).into_response()
+}
+
+async fn send_text(State(app): Shared, headers: HeaderMap, body: Body) -> Answer {
+    let (to, name) = app.for_whom().unzip();
+    if headers.get(header::CONTENT_LENGTH).is_some_and(|size| size == "0") {
+        return Err(refuse(StatusCode::BAD_REQUEST, "There is no text."));
+    }
+    let upload = app.save_upload(&headers, body).await;
+    let upload = upload.map_err(|why| refuse(StatusCode::BAD_REQUEST, format!("The text was not added: {why}.")))?;
+    if upload.0.metadata().map_err(failed)?.len() > LONGEST_TEXT {
+        app.outbox.add_file("Text.txt", &upload.0, to).map_err(failed)?;
+        return Ok(added(name));
+    }
+    let text = std::fs::read(&upload.0).map_err(failed)?;
+    let text = String::from_utf8_lossy(&text);
     if text.trim().is_empty() {
         return Err(refuse(StatusCode::BAD_REQUEST, "There is no text."));
     }
-    app.outbox.add_text(&text).map_err(failed)?;
-    Ok("ok".into_response())
+    app.outbox.add_text(&text, to).map_err(failed)?;
+    Ok(added(name))
 }
 
 async fn send_file(State(app): Shared, UrlPath(name): UrlPath<String>, headers: HeaderMap, body: Body) -> Answer {
+    let (to, for_name) = app.for_whom().unzip();
     let upload = app.save_upload(&headers, body).await;
     let upload = upload.map_err(|why| refuse(StatusCode::BAD_REQUEST, format!("{name} was not added: {why}.")))?;
-    app.outbox.add_file(&safe_name(&name), &upload.0).map_err(failed)?;
-    Ok("ok".into_response())
+    app.outbox.add_file(&safe_name(&name), &upload.0, to).map_err(failed)?;
+    Ok(added(for_name))
+}
+
+async fn rename(State(app): Shared, UrlPath(id): UrlPath<String>, name: String) -> Answer {
+    let renamed = app.now().phones.rename(&id, &name).map_err(failed)?;
+    if renamed { Ok("ok".into_response()) } else { Err(refuse(StatusCode::BAD_REQUEST, "Give the phone a name.")) }
 }
 
 async fn act(State(app): Shared, UrlPath(action): UrlPath<String>) -> Answer {
@@ -767,13 +892,15 @@ async fn act_on(State(app): Shared, UrlPath((action, id)): UrlPath<(String, Stri
         }
         "unlink" => {
             app.now().phones.remove(&id).map_err(failed)?;
+            app.outbox.for_any_instead(&id);
             log("took a phone off the list");
         }
         "start-by-itself" => autostart::set(id == "on").map_err(failed)?,
         "updates" => app.updates.set(id == "on").map_err(failed)?,
         "in-menus" => app.places.set(id == "on").map_err(failed)?,
         "unsend" => app.outbox.remove(&id),
-        "send-again" => app.outbox.send_again(&id),
+        "send-again" => app.outbox.send_again(&id, app.for_whom().unzip().0),
+        "send-to" => app.now().phones.choose(&id).map_err(failed)?,
         "copy" | "show" | "remove" => {
             let item = app.inbox.find(&id).ok_or_else(not_found)?;
             match (action.as_str(), item.path.clone()) {
@@ -904,7 +1031,21 @@ impl AsyncWrite for Line {
 
 #[cfg(test)]
 mod tests {
-    use super::seconds_between;
+    use super::*;
+
+    #[test]
+    fn a_download_can_go_on() {
+        let part = |range: &str| {
+            let headers = HeaderMap::from_iter([(header::RANGE, range.parse().unwrap())]);
+            part_of(&headers, 100)
+        };
+        assert_eq!((part("bytes=40-"), part("bytes=0-0"), part("bytes=90-500")), (Some(40..100), Some(0..1), Some(90..100)));
+        assert_eq!(part("bytes=-10"), Some(90..100));
+        for all in ["bytes=100-", "bytes=9-3", "bytes=0-1,5-6", "bytes=-", "bytes=-0", "lines=1-2"] {
+            assert_eq!(part(all), None, "{all}");
+        }
+        assert_eq!(part_of(&HeaderMap::new(), 100), None);
+    }
 
     #[test]
     fn times_from_the_phone_are_compared() {
