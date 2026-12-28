@@ -1,6 +1,6 @@
 # What somebody else could try: on the same network, from another account here, or with a file that arrives.
 # Harmless: the libraries it puts next to the program are copies of Windows' own.
-import common as c, ctypes, pathlib, shutil, subprocess, tempfile, threading, time
+import common as c, ctypes, http.client, pathlib, shutil, socket, subprocess, tempfile, threading, time
 from ctypes import wintypes as w
 from common import check, PHONE
 kernel=ctypes.WinDLL("kernel32"); kernel.OpenProcess.restype=w.HANDLE; windows=pathlib.Path(r"C:\Windows\System32"); EXE=pathlib.Path(c.EXE)
@@ -38,4 +38,27 @@ check("knows what it loads",{"winhttp.dll","userenv.dll","windowscodecs.dll","d2
 manifest='<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">'+"".join(f'<file name="{name}"/>' for name in usual)+"</assembly>"
 for port,(what,extra) in enumerate((("",{}),(" with a .local file",{"PhoneDrop.exe.local":b""}),(" with a .manifest file",{"PhoneDrop.exe.manifest":manifest.encode()})),8791):
     folder,now=loaded(port,{**beside,**extra}); own=[p.name for p in now if folder in p.parents]; check("nothing is loaded from its own folder"+what,not own and len(now)>=len(usual)-5,own or len(now))
+
+# Strangers on the network can't take all the room, and nobody who is really sending is cut off
+def line(a,start=b"",own=None):  # one connection to the phone's side, maybe from an address of its own
+    s=socket.create_connection((PHONE,a.port),timeout=5,source_address=(own,0) if own else None); s.sendall(start); return s
+def is_open(s):
+    s.setblocking(False)
+    try: return s.recv(1)!=b""
+    except BlockingIOError: return True
+    except OSError: return False
+a=c.App(8794,"--no-clipboard")
+try:
+    half=b"GET /nope/ HTTP/1.1\r\nHost: x\r\nX: "+b"a"*1000; many=[]
+    for _ in range(60):
+        try: many.append(line(a,half))
+        except OSError: pass
+    time.sleep(.5); left=sum(map(is_open,many)); check("one address gets a few dozen connections",0<left<=32,left)
+    other=http.client.HTTPConnection(PHONE,a.port,timeout=5,source_address=("127.0.0.9",0)); other.request("GET",f"/{a.key}/box"); check("others still get in",other.getresponse().status==200)
+    check("and this computer's page",a.req("GET","/api/state")[0]==200)
+    slow=line(a,f"POST /{a.key}/send HTTP/1.1\r\nHost: x\r\nContent-Type: video/quicktime\r\nContent-Length: 9\r\n\r\n".encode(),"127.0.0.8"); idle=line(a,own="127.0.0.7"); start=time.time()
+    for _ in range(8): slow.sendall(b"x"); time.sleep(8.2)
+    check("a minute later the unfinished ones are gone",not any(map(is_open,many)) and not is_open(idle),sum(map(is_open,many)))
+    slow.sendall(b"x"); slow.settimeout(10); answer=slow.recv(200); check(f"a slow upload of {time.time()-start:.0f} s gets through",b" 200 " in answer,answer)
+finally: a.stop()
 c.done("security")

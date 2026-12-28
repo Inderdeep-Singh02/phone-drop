@@ -13,6 +13,8 @@ path = "src/main.rs"
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 ed25519-compact = { version = "2.6.1", default-features = false, features = ["std"] }
+hyper = { version = "1.13", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["service", "tokio"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 memchr = "2"
 memmap2 = "0.9"
@@ -29,8 +31,8 @@ windows = { version = "0.101.0", features = [
     "Win32_Networking_NetworkListManager", "Win32_Networking_WinHttp", "Win32_Networking_WinSock", "Win32_Security",
     "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange",
     "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry",
-    "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_HiDpi",
-    "UI_Notifications", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant",
+    "Win32_UI_HiDpi", "UI_Notifications", "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging",
 ] }
 

@@ -871,6 +871,8 @@ dependencies = [
  "axum",
  "ed25519-compact",
  "futures-util",
+ "hyper",
+ "hyper-util",
  "memchr",
  "memmap2",
  "percent-encoding",

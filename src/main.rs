@@ -6,6 +6,7 @@ mod autostart;
 mod clipboard;
 mod fetch;
 mod firewall;
+mod guests;
 mod here;
 mod host;
 mod inbox;

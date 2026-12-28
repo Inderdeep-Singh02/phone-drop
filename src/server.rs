@@ -17,13 +17,12 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::connect_info::Connected;
 use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use axum::serve::{IncomingStream, Listener};
+use axum::serve::Listener;
 use futures_util::StreamExt;
 use futures_util::stream::unfold;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -42,7 +41,7 @@ use crate::outbox::{Outbox, Waiting};
 use crate::phones::{Phones, name_of};
 use crate::places::Places;
 use crate::update::{Tell, Updates};
-use crate::{autostart, firewall, here, host, picture};
+use crate::{autostart, firewall, guests, here, host, picture};
 
 const LARGEST: u64 = 5 << 30;
 /// Never fill the disk completely.
@@ -806,7 +805,7 @@ impl Site {
         let listener = TcpListener::bind((address, port)).await?;
         let (open, watching) = watch::channel(());
         let task = tokio::spawn(async move {
-            let _ = axum::serve(Door { listener, watching }, side.into_make_service_with_connect_info::<Caller>()).await;
+            guests::serve(Door { listener, watching }, side).await;
         });
         Ok(Self { task, _open: open })
     }
@@ -819,13 +818,7 @@ impl Site {
 
 /// Who is asking.
 #[derive(Clone)]
-struct Caller(IpAddr);
-
-impl Connected<IncomingStream<'_, Door>> for Caller {
-    fn connect_info(stream: IncomingStream<'_, Door>) -> Self {
-        Self(stream.remote_addr().ip())
-    }
-}
+pub struct Caller(pub IpAddr);
 
 struct Door {
     listener: TcpListener,
