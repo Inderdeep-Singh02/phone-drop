@@ -114,8 +114,8 @@ pub fn for_page(port: u16) -> std::io::Result<TcpListener> {
 pub fn why(port: u16, error: &std::io::Error) -> Option<Taken> {
     let code = error.raw_os_error().filter(|code| [IN_USE, NOT_ALLOWED].contains(code))?;
     // The page may have it, on another address.
-    let others = listeners(port).into_iter().filter(|listener| listener.process != std::process::id());
-    Some(match others.last() {
+    let other = listeners(port).into_iter().find(|listener| listener.process != std::process::id());
+    Some(match other {
         Some(listener) if listener.is_phone_drop() => Taken::OtherPerson,
         Some(listener) => Taken::By(match name_of(listener.process) {
             Some(name) if ["System", "svchost"].contains(&&*name) => Some("A part of Windows".into()),

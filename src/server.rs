@@ -6,6 +6,7 @@
 //!
 //! On any other network nothing is listening.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -415,15 +416,13 @@ impl App {
             let wall = walls.get(&network.kind).filter(|_| !network.address.is_loopback()).cloned().map(Shut::Firewall);
             let why = if !is_nearby(network.address.into()) {
                 Some(Shut::Address)
-            } else if sites.contains_key(&place_of(network)) {
-                wall
-            } else {
+            } else if let Entry::Vacant(place) = sites.entry(place_of(network)) {
                 // Listening without a rule would make Windows show its own, more confusing question.
                 let ready = TcpSocket::new_v4().and_then(|socket| socket.bind((network.address, port).into()).map(|()| socket));
                 match ready.and_then(|socket| if wall.is_none() { socket.listen(1024).map(Some) } else { Ok(None) }) {
                     Ok(None) => wall,
                     Ok(Some(listener)) => {
-                        sites.insert(place_of(network), Site::start(listener, self.clone().phone_side(&network.id)));
+                        place.insert(Site::start(listener, self.clone().phone_side(&network.id)));
                         None
                     }
                     Err(error) => match ports::why(port, &error) {
@@ -431,6 +430,8 @@ impl App {
                         None => continue, // it has just got this address, or lost it
                     },
                 }
+            } else {
+                wall
             };
             match why {
                 Some(why) => closed.push((&network.id, why)),
@@ -1183,7 +1184,88 @@ impl AsyncWrite for Line {
 
 #[cfg(test)]
 mod tests {
-    use super::seconds_between;
+    use super::*;
+
+    fn network(id: &str, address: [u8; 4]) -> Network {
+        Network { id: id.into(), name: id.into(), address: address.into(), kind: firewall::PUBLIC, vpn: false }
+    }
+
+    /// The first line of the answer. None if nobody is there, or it was cut off.
+    async fn ask(address: [u8; 4], port: u16, request: String) -> Option<String> {
+        let mut line = TcpStream::connect((Ipv4Addr::from(address), port)).await.ok()?;
+        line.write_all(request.as_bytes()).await.ok()?;
+        let mut answer = [0; 12];
+        line.read_exact(&mut answer).await.ok()?;
+        Some(String::from_utf8_lossy(&answer).into())
+    }
+
+    /// As if this computer went from one network to another, with something on its way in each direction.
+    #[tokio::test]
+    async fn it_follows_from_network_to_network() {
+        let data = std::env::temp_dir().join(format!("phone_drop_{}", host::random_id().unwrap()));
+        std::fs::create_dir(&data).unwrap();
+        std::fs::write(data.join("networks.json"), r#"{"home": "Home", "campus": "Campus"}"#).unwrap();
+        let port = Ports::new(&data, 21_000).another().unwrap();
+        let options = Options {
+            port,
+            data: data.clone(),
+            folder: data.join("files"),
+            use_clipboard: false,
+            pretend: None,
+            menus: Vec::new(),
+            keys: None,
+            tell: None,
+            warn: None,
+            arguments: Vec::new(),
+        };
+        let app = App::start(options).await.unwrap();
+        let _ = std::panic::take_hook(); // failures belong on the screen here, not in the log
+        let (home, cafe) = ([127, 0, 0, 2], [127, 0, 0, 3]);
+        let (key, code) = {
+            let mut now = app.now();
+            let code = now.phones.code().unwrap();
+            (now.phones.link(&code, home.into(), "iPhone").unwrap().unwrap(), code)
+        };
+        let hello = || format!("GET /{key}/box HTTP/1.1\r\nHost: x\r\n\r\n");
+        let ok = Some("HTTP/1.1 200".to_string());
+
+        app.follow(vec![network("home", home), network("cafe", cafe)], true).await;
+        assert_eq!(ask(home, port, hello()).await, ok);
+        assert_eq!(ask(cafe, port, hello()).await, None, "Wi-Fi and cable at once, and only one is approved");
+
+        let mut upload = TcpStream::connect((Ipv4Addr::from(home), port)).await.unwrap();
+        upload.write_all(format!("POST /{key}/send HTTP/1.1\r\nHost: x\r\nContent-Length: 9000000\r\n\r\nhalf").as_bytes()).await.unwrap();
+        let coming = || std::fs::read_dir(data.join("tmp")).unwrap().count();
+        while coming() == 0 {
+            sleep(Duration::from_millis(20)).await;
+        }
+        // The other one gives this computer the same address. What was coming in is not for there.
+        app.follow(vec![network("cafe", home)], true).await;
+        let mut rest = Vec::new();
+        let cut = timeout(Duration::from_secs(10), upload.read_to_end(&mut rest)).await;
+        assert!(cut.is_ok_and(|_| !String::from_utf8_lossy(&rest).contains(" 200 ")));
+        assert_eq!(ask(home, port, hello()).await, None);
+        while coming() > 0 {
+            sleep(Duration::from_millis(20)).await;
+        }
+
+        // Back home with another address, and then the same one again after it was away for a moment.
+        app.follow(vec![network("home", cafe)], true).await;
+        assert_eq!((ask(cafe, port, hello()).await, ask(home, port, hello()).await), (ok.clone(), None));
+        app.sites.lock().await.values().for_each(|site| site.task.abort());
+        sleep(Duration::from_millis(50)).await;
+        app.follow(vec![network("home", cafe)], true).await;
+        assert_eq!(ask(cafe, port, hello()).await, ok, "opened again");
+        assert!(app.now().shut.is_none() && app.now().open.len() == 1);
+
+        // Everyone on the internet could come in there, so it isn't even tried.
+        app.follow(vec![network("campus", [8, 8, 8, 8])], true).await;
+        assert_eq!(app.now().shut, Some(Shut::Address));
+        assert_eq!(ask(cafe, port, format!("GET /{code}/ HTTP/1.1\r\nHost: x\r\n\r\n")).await, None);
+        app.follow(Vec::new(), true).await;
+        assert!(app.now().shut.is_none() && app.now().open.is_empty() && app.now().phones.list.len() == 1);
+        let _ = std::fs::remove_dir_all(data);
+    }
 
     #[test]
     fn times_from_the_phone_are_compared() {
