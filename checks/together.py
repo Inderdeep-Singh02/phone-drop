@@ -15,7 +15,7 @@ def restart(a,before=lambda: None):
     for _ in range(100):
         try: a.req("GET","/",addr=PHONE); return
         except OSError: time.sleep(.05)
-a=c.App(8776,"--no-clipboard"); files=a.data/"files"
+a=c.App(8771,"--no-clipboard"); files=a.data/"files"
 try:
     # a long text file is written to the disk while it arrives, and is still the whole text
     long=(b"All of this matters, down to the last line.\n"*220_000)[:9<<20]

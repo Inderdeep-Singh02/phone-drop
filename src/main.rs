@@ -6,6 +6,7 @@ mod arrivals;
 mod autostart;
 mod awake;
 mod clipboard;
+mod encryption;
 mod fetch;
 mod firewall;
 mod folder;

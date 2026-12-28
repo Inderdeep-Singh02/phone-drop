@@ -1,6 +1,6 @@
 # What somebody else could try: on the same network, from another account here, or with a file that arrives.
 # Harmless: the libraries it puts next to the program are copies of Windows' own.
-import common as c, ctypes, http.client, json, pathlib, shutil, socket, subprocess, tempfile, threading, time
+import common as c, ctypes, http.client, json, pathlib, shutil, socket, ssl, subprocess, tempfile, threading, time
 from ctypes import wintypes as w
 from common import check, PHONE
 kernel=ctypes.WinDLL("kernel32"); kernel.OpenProcess.restype=w.HANDLE; windows=pathlib.Path(r"C:\Windows\System32"); EXE=pathlib.Path(c.EXE)
@@ -25,7 +25,11 @@ def loaded(port,around={}):  # everything it loads while it does a bit of everyt
     def watch():
         while busy: seen.update(libraries(a.p.pid)); time.sleep(.005)
     try:
-        a=c.App(port,"--no-clipboard"); watching=threading.Thread(target=watch); watching.start(); a.send("",("a.heic","image/heic",heic or b"\0\0\0\x18ftypheic not really"))
+        a=c.App(port,"--no-clipboard"); watching=threading.Thread(target=watch); watching.start(); a.send("",("a.heic","image/heic",heic or b"\0\0\0\x18ftypheic not really")); a.page("encryption/on")
+        with socket.create_connection((PHONE,a.port),timeout=5) as s:
+            trusting=ssl.create_default_context(); trusting.check_hostname=False; trusting.verify_mode=ssl.CERT_NONE
+            try: trusting.wrap_socket(s).close()
+            except OSError: pass  # older ones don't have it
         def look():  # what it needs for that is loaded long before GitHub answers
             try: a.page("look-for-updates")
             except OSError: pass
@@ -35,10 +39,10 @@ def loaded(port,around={}):  # everything it loads while it does a bit of everyt
         busy=False
         if a: a.stop()
         c.EXE=str(EXE); shutil.rmtree(folder,ignore_errors=True)
-first=loaded(8790)[1]; usual=sorted({p.name.lower() for p in first if str(p.parent).lower()==str(windows).lower()}-{"ntdll.dll"}); beside={name:(windows/name).read_bytes() for name in usual}
+first=loaded(8710)[1]; usual=sorted({p.name.lower() for p in first if str(p.parent).lower()==str(windows).lower()}-{"ntdll.dll"}); beside={name:(windows/name).read_bytes() for name in usual}
 check("knows what it loads",{"winhttp.dll","userenv.dll","windowscodecs.dll","d2d1.dll","dxgi.dll"}<=set(usual),first)
 manifest='<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">'+"".join(f'<file name="{name}"/>' for name in usual)+"</assembly>"
-for port,(what,extra) in enumerate((("",{}),(" with a .local file",{"PhoneDrop.exe.local":b""}),(" with a .manifest file",{"PhoneDrop.exe.manifest":manifest.encode()})),8791):
+for port,(what,extra) in enumerate((("",{}),(" with a .local file",{"PhoneDrop.exe.local":b""}),(" with a .manifest file",{"PhoneDrop.exe.manifest":manifest.encode()})),8711):
     folder,now=loaded(port,{**beside,**extra}); own=[p.name for p in now if folder in p.parents]; check("nothing is loaded from its own folder"+what,not own and len(now)>=len(usual)-5,own or len(now))
 
 # Strangers on the network can't take all the room, and nobody who is really sending is cut off
@@ -49,7 +53,7 @@ def is_open(s):  # and nothing was said yet
     try: return s.recv(1) is None
     except BlockingIOError: return True
     except OSError: return False
-a=c.App(8794,"--no-clipboard")
+a=c.App(8714,"--no-clipboard")
 try:
     half=b"GET /nope/ HTTP/1.1\r\nHost: x\r\nX: "+b"a"*1000; many=[]
     for _ in range(60):
@@ -66,7 +70,7 @@ try:
 finally: a.stop()
 
 # A phone that was linked and isn't friendly any more
-a=c.App(8795,"--no-clipboard")
+a=c.App(8715,"--no-clipboard")
 try:
     form=lambda body: a.phone("POST","send",body,{"Content-Type":"multipart/form-data; boundary=B"})
     before=most_memory(a.p.pid); r=form(b"--B\r\n\r\nhello\r\n--B--\r\n"); check("a part that doesn't say what it is",r[0]==400 and b"went wrong" not in r[1],r[:2])

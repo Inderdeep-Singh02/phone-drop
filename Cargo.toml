@@ -20,9 +20,12 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 memchr = "2"
 percent-encoding = "2"
 qrcodegen = "1.8.0"
+rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 tokio = { version = "1.55.0", features = ["rt", "net", "sync", "time", "macros", "fs", "io-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
 tray-icon = "0.28.0"
 windows = { version = "0.101.0", features = [
     "Data_Xml_Dom", "Foundation", "Foundation_Collections", "Graphics_Imaging", "Storage", "Storage_FileProperties", "Storage_Streams", "Win32_Foundation",

@@ -60,6 +60,13 @@
       <a class="button" href="shortcuts://run-shortcut?name=Phone%20Drop">Run Phone Drop</a></div>
   </section>
 
+  <section id="encryption" data-now="{{encrypted}}" hidden>
+    <h2>Encryption</h2>
+    <div class="card" id="can-encrypt"><b>Encrypt what this phone sends and gets</b><span class="soft">For networks that others use too. On iPhone or iPad, once, in three steps.</span>
+      <a class="button plain" href="encrypt">Set it up</a></div>
+    <div class="card" id="is-encrypted"><b>What this phone sends and gets is encrypted</b><span class="soft">To end that, remove this phone on the laptop's page, under Settings. Then, on the phone, open Settings &gt; General &gt; VPN &amp; Device Management, tap Phone Drop on {{name}}, and tap Remove Profile.</span></div>
+  </section>
+
   <details id="own"><summary>Make your own Shortcuts instead</summary>
     <p class="soft" style="margin-top:14px">On iPhone or iPad. You make them once, and each needs its address from here. The addresses are only for this phone, so don't share them.</p>
     <div class="card"><b>From Laptop</b><span class="soft">Copies the text and saves the files that are waiting.</span>
@@ -98,7 +105,7 @@ let shown = null, off = false, sending = false, failures = false, rest = [];
 function say(text) { $('news').textContent = text || ''; $('percent').textContent = ''; $('again').hidden = true; $('report').hidden = !text; failures = false; rest = []; }
 const done = async id => { await fetch('done/' + id, { method: 'POST' }).catch(() => {}); refresh(); };
 
-// The newer way to copy needs https, which a laptop at home doesn't have.
+// The newer way to copy needs https, which few laptops at home have.
 function copy(text) {
   const box = el('textarea', { className: 'off', value: text, readOnly: true });
   document.body.append(box);
@@ -198,6 +205,10 @@ $('pick').onclick = () => $('files').click();
 $('files').onchange = async e => { await sendFiles([...e.target.files]); e.target.value = ''; };
 $('shortcut').hidden = !$('add').getAttribute('href');
 $('own').open = $('shortcut').hidden;
+const encrypted = $('encryption').dataset.now;
+$('encryption').hidden = !encrypted;
+$('can-encrypt').hidden = encrypted === 'yes';
+$('is-encrypted').hidden = encrypted !== 'yes';
 if (!$('add').getAttribute('href').startsWith('https:')) { // the file: Safari numbers it when there is an older one
   $('how').textContent = 'Tap Download, open it from Safari\'s downloads, and tap Add Shortcut. Then come back here.';
   $('renamed').hidden = false;

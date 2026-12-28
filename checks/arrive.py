@@ -2,7 +2,7 @@
 import common as c, json, os, pathlib, re, shutil, socket, subprocess, tempfile, time, unicodedata, urllib.request
 from common import check, pic, PHONE
 notes=pathlib.Path(tempfile.mkdtemp(prefix="phonedrop_notes_"))/"messages.txt"  # messages go here instead of on the screen
-a=c.App(8783,"--no-clipboard","--messages",str(notes)); files=a.data/"files"; last=lambda: a.items()[0]; O="application/octet-stream"
+a=c.App(8773,"--no-clipboard","--messages",str(notes)); files=a.data/"files"; last=lambda: a.items()[0]; O="application/octet-stream"
 def said(wait=2.6):
     time.sleep(wait); t=notes.read_text(encoding="utf-8") if notes.exists() else ""; notes.unlink(missing_ok=True); return [json.loads(x) for x in t.splitlines()]
 def state(q=""): return json.loads(a.req("GET","/api/state"+q)[1])
@@ -70,7 +70,7 @@ try:
 finally: a.stop()
 
 # started with a folder that isn't there
-gone=next(f"{x}:\\" for x in "QRSTUVWXYZ" if not os.path.exists(f"{x}:\\")); b=c.App(8784,"--no-clipboard"); other=pathlib.Path(tempfile.mkdtemp(prefix="phonedrop_other_"))
+gone=next(f"{x}:\\" for x in "QRSTUVWXYZ" if not os.path.exists(f"{x}:\\")); b=c.App(8774,"--no-clipboard"); other=pathlib.Path(tempfile.mkdtemp(prefix="phonedrop_other_"))
 def again(folder): b.p.kill(); b.p.wait(); (b.data/"folder.txt").write_text(folder,encoding="utf-8"); b.p=subprocess.Popen(b.p.args); time.sleep(1.5)
 try:
     again(gone+"Photos"); check("starts even if the folder's drive is gone",b.p.poll() is None)
