@@ -56,6 +56,10 @@ const FRESH: i64 = 120;
 const FEW: usize = 5;
 /// How long an upload may stand still.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// How long the rest of a refused upload is taken. Enough for some 15 GB over a usual Wi-Fi.
+const UNTIL_CUT_OFF: Duration = Duration::from_secs(600);
+/// The same for somebody who isn't linked. Enough for a photo or a short video.
+const UNTIL_STRANGERS_ARE_CUT_OFF: Duration = Duration::from_secs(30);
 
 /// What a phone reads when its address isn't good (any more).
 const NOT_LINKED: &str = "This address doesn't work any more. Open Phone Drop on the laptop and scan its code to get a new one.";
@@ -384,14 +388,19 @@ impl Pouring {
     }
 }
 
-/// Phones and browsers may only read our answer once they have sent everything. If they can't, they say that
-/// the connection broke, and not why. So what is left of an upload that was refused is still taken, for nothing.
 impl Drop for Pouring {
     fn drop(&mut self) {
-        if let Some(mut body) = self.body.take() {
-            tokio::spawn(async move { while let Ok(Some(Ok(_))) = timeout(PATIENCE, body.next()).await {} });
+        if let Some(body) = self.body.take() {
+            take_rest(body, UNTIL_CUT_OFF);
         }
     }
+}
+
+/// Phones and browsers may only read our answer once they have sent everything. If they can't, they say that
+/// the connection broke, and not why. So what is left of an upload that was refused is still taken, for nothing.
+fn take_rest(mut body: BodyDataStream, longest: Duration) {
+    let rest = async move { while let Ok(Some(Ok(_))) = timeout(PATIENCE, body.next()).await {} };
+    tokio::spawn(timeout(longest, rest));
 }
 
 /// An upload in progress. Gone once it is dropped.
@@ -492,12 +501,11 @@ async fn with_key(State(app): Shared, ConnectInfo(Caller(from)): ConnectInfo<Cal
             Err(error) => return failed(error),
         }
     }
-    sleep(Duration::from_secs(1)).await;
     // Running the Shortcut on its own asks this first, and then has the person scan the code.
-    if wish == "waiting" {
-        return refuse(StatusCode::FORBIDDEN, json!({ "unlinked": "This phone isn't linked any more." }).to_string());
-    }
-    refuse(StatusCode::FORBIDDEN, NOT_LINKED)
+    let why = if wish == "waiting" { json!({ "unlinked": "This phone isn't linked any more." }).to_string() } else { NOT_LINKED.into() };
+    take_rest(request.into_body().into_data_stream(), UNTIL_STRANGERS_ARE_CUT_OFF);
+    sleep(Duration::from_secs(1)).await;
+    refuse(StatusCode::FORBIDDEN, why)
 }
 
 /// However the phone got here, it will find us the same way again.

@@ -57,12 +57,16 @@ try:
     big=48<<20; head=f'--B\r\nContent-Disposition: form-data; name="file"; filename="v.mov"\r\n\r\n'.encode(); s=socket.create_connection((PHONE,a.port)); s.sendall(f"POST /{a.key}/send HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; boundary=B\r\nContent-Length: {big}\r\n\r\n".encode()+head+b"x"*(big//2-len(head))); time.sleep(1)
     coming=state().get("coming"); check("the page says how far it is",coming==[{"size":big,"here":big//2}],coming); half=[x for x in files.iterdir() if x.suffix==".phonedrop"]; check("it goes straight to its folder, out of sight",len(half)==1 and half[0].lstat().st_file_attributes&2 and not list((a.data/"tmp").iterdir()),half)
     s.close(); time.sleep(.5); check("nothing is left of half a video",not [x for x in files.iterdir() if x.suffix==".phonedrop"] and state().get("coming")==[])
-    s=socket.create_connection((PHONE,a.port)); s.settimeout(20); s.sendall(f"POST /{a.key}/send HTTP/1.1\r\nHost: x\r\nContent-Type: video/quicktime\r\nContent-Length: {6<<30}\r\n\r\n".encode()); m=b""
-    try:
-        for _ in range(300): s.sendall(bytes(1<<20))  # a phone sends on, and only listens at the end
-        m=s.recv(2000)
-    except OSError as e: m=repr(e).encode()
-    s.close(); check("a phone that sends on still learns that it is too large",b"Not sent: it is larger than 5 GB." in m,m[-200:])
+    # phones and browsers send everything, and only then read the answer
+    def all_first(key,size):
+        s=socket.create_connection((PHONE,a.port)); s.settimeout(30); s.sendall(f"POST /{key}/send HTTP/1.1\r\nHost: x\r\nContent-Type: video/quicktime\r\nContent-Length: {size}\r\n\r\n".encode()); r=b""; mb=bytes(1<<20)
+        try:
+            for at in range(0,size,len(mb)): s.sendall(mb[:size-at])
+            while x:=s.recv(4000): r+=x
+        except OSError as e: r=repr(e).encode()
+        s.close(); return r
+    m=all_first(a.key,(5<<30)+1000); check("a phone that sends everything first still learns that it is too large",b"Not sent: it is larger than 5 GB." in m,m[-200:]); m=all_first("A"*len(a.key),20<<20); check("and one that isn't linked any more why it can't",b"scan its code" in m,m[-200:])
+    check("nothing of it is kept",not [x for x in files.iterdir() if x.suffix==".phonedrop" or x.suffix==".mov"])
 finally: a.stop()
 
 # started with a folder that isn't there
