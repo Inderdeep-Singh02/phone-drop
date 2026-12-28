@@ -178,6 +178,16 @@ impl Phones {
         }
         self.save()
     }
+
+    /// For when phones can't find this computer any more. The page then shows a new code.
+    pub fn forget_all(&mut self) -> std::io::Result<()> {
+        self.drop_code();
+        if self.list.is_empty() {
+            return Ok(());
+        }
+        self.list.clear();
+        self.save()
+    }
 }
 
 /// What to call a phone, from what its browser says about itself.

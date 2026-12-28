@@ -19,6 +19,7 @@ page in a browser.
 | `src/zip.rs`, `src/photos.rs` | Folders and several files as one ZIP; what the iPhone's Photos app takes |
 | `src/clipboard.rs`, `src/picture.rs` | The Windows clipboard; pictures, including the iPhone's HEIC |
 | `src/update.rs`, `src/news.rs`, `src/fetch.rs` | Looking for a new version and getting it; checking its signature; asking GitHub |
+| `src/ports.rs`, `src/awake.rs` | Which port phones and the page use, and who else has it; staying awake during large transfers |
 | `src/firewall.rs`, `src/host.rs`, `src/autostart.rs`, `src/journal.rs` | Letting phones in; everything else that is Windows' own; the log |
 | `web/laptop.html`, `web/phone.html` | The two pages, built into the program |
 | `shortcuts/make.py` | Writes the Shortcut |
@@ -32,6 +33,8 @@ your menus and keys. Files given to `PhoneDrop.exe` are sent to the phone, and `
 
 The scripts in `checks` start copies of their own on a pretend network, for example `python checks/network.py`. They need
 Python with Pillow, and some use the clipboard for a moment and put its text back.
+
+`python checks/connect.py` tests reaching the laptop: names, ports, the second code. It takes about two minutes.
 
 `python checks/pages.py` uses both pages in a hidden Edge. With a folder's name after it, it saves pictures of them there.
 

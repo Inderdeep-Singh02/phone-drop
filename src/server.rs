@@ -6,11 +6,13 @@
 //!
 //! On any other network nothing is listening.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read, SeekFrom};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -28,22 +30,25 @@ use futures_util::StreamExt;
 use futures_util::stream::unfold;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use qrcodegen::{QrCode, QrCodeEcc};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::{Instant, sleep, timeout};
 
+use crate::awake::Awake;
+use crate::firewall::Wall;
 use crate::inbox::{Inbox, free_name, safe_name};
 use crate::journal::log;
 use crate::networks::{Approved, Network};
 use crate::outbox::{Outbox, Waiting};
 use crate::phones::{Phones, name_of};
 use crate::places::Places;
+use crate::ports::{Ports, Taken};
 use crate::update::{Tell, Updates};
-use crate::zip::{Entry, Zip};
-use crate::{autostart, firewall, here, host, picture};
+use crate::zip::{self, Zip};
+use crate::{autostart, firewall, here, host, picture, ports};
 
 pub const LARGEST: u64 = 5 << 30;
 /// Never fill the disk completely.
@@ -54,6 +59,10 @@ const FRESH: i64 = 120;
 const LONGEST_TEXT: u64 = 1 << 20;
 /// How long an upload may stand still.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// Somebody has the page open if it asked in this time. Only then it is worth looking at the firewall now and then.
+const WATCHED: Duration = Duration::from_secs(10);
+/// How long a phone gets to come through before the page says that none did.
+const QUIET: Duration = Duration::from_secs(60);
 
 /// What a phone reads when its address isn't good (any more).
 const NOT_LINKED: &str = "This address doesn't work any more. Open Phone Drop on the laptop and scan its code to get a new one.";
@@ -69,6 +78,7 @@ const LINK: &str = include_str!("../shortcuts/link.txt");
 const IN_ADDRESS: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_');
 
 pub struct Options {
+    /// The usual one. See ports.rs for what happens if it is taken.
     pub port: u16,
     pub data: PathBuf,
     pub folder: PathBuf,
@@ -81,6 +91,8 @@ pub struct Options {
     pub keys: Option<&'static str>,
     /// Shows that there is a newer version. Without it, nothing looks for one by itself.
     pub tell: Option<Tell>,
+    /// Says that phones can't get in, while nobody has the page open.
+    pub warn: Option<Box<dyn Fn() + Send + Sync>>,
     /// What a newer version is started with.
     pub arguments: Vec<String>,
 }
@@ -90,38 +102,116 @@ struct Now {
     approved: Approved,
     /// The ones this computer is on.
     networks: Vec<Network>,
-    /// Windows Firewall keeps phones out.
-    blocked: bool,
+    /// What phones know.
+    port: u16,
+    /// Why phones can't get in on an approved network.
+    shut: Option<Shut>,
+    /// Where they can.
+    open: Vec<Open>,
+    /// Networks that were approved since the program started.
+    fresh: HashSet<String>,
+    /// Networks that a phone came through on since then.
+    reached: HashSet<String>,
+    /// Firewalls of other makers.
+    firewalls: Vec<String>,
+    /// When the page last asked for news.
+    seen: Option<Instant>,
+    /// When the firewall was last asked.
+    looked: Option<Instant>,
     /// When the screenshot was taken that the phone was last told to send, or could choose to.
     offered: Option<String>,
     /// The same, once something was sent. It isn't offered again.
     handled: Option<String>,
 }
 
+/// Why phones can't get in although the network is approved.
+#[derive(Clone, Debug, PartialEq)]
+enum Shut {
+    Firewall(Wall),
+    Port(Taken),
+    /// The network doesn't give out addresses of the kind that only work inside it.
+    Address,
+}
+
+impl Shut {
+    /// Whether the person can do something about it, on this computer and on this network.
+    fn can_be_opened(&self) -> bool {
+        match self {
+            Self::Firewall(wall) => wall.can_be_opened(),
+            Self::Port(_) => true,
+            Self::Address => false,
+        }
+    }
+
+    fn for_page(&self) -> Value {
+        let (why, name) = match self {
+            Self::Firewall(Wall::NoRule) => ("ask", None),
+            Self::Firewall(Wall::AgainstUs) => ("against-us", None),
+            Self::Firewall(Wall::Rule(name)) => ("rule", Some(name)),
+            Self::Firewall(Wall::Everything) => ("everything", None),
+            Self::Firewall(Wall::Company) => ("company", None),
+            Self::Port(Taken::By(name)) => ("program", name.as_ref()),
+            Self::Port(Taken::OtherPerson) => ("person", None),
+            Self::Port(Taken::Windows) => ("windows", None),
+            Self::Address => ("address", None),
+        };
+        json!({ "why": why, "name": name })
+    }
+}
+
+struct Open {
+    network: String,
+    address: Ipv4Addr,
+    since: Instant,
+}
+
+/// An address to listen on, and the network that it is for.
+type Place = (Ipv4Addr, u16, String);
+
 pub struct App {
-    port: u16,
+    ports: Ports,
+    /// The page's own port. Usually the same as the phones', but it can do without that one.
+    page_port: u16,
     data: PathBuf,
     folder: PathBuf,
     pretend: Option<Ipv4Addr>,
     places: Places,
     keys: Option<&'static str>,
     updates: Updates,
+    warn: Option<Box<dyn Fn() + Send + Sync>>,
+    warned: AtomicBool,
+    awake: Awake,
     arguments: Vec<String>,
     inbox: Inbox,
     outbox: Outbox,
     now: Mutex<Now>,
-    sites: tokio::sync::Mutex<HashMap<(Ipv4Addr, String), Site>>,
+    sites: tokio::sync::Mutex<HashMap<Place, Site>>,
     look_again: Notify,
+    /// This computer got or lost an address since the last look.
+    moved: AtomicBool,
     /// The thread that asks Windows about networks and the firewall.
     windows: mpsc::Sender<Job>,
 }
 
 type Job = Box<dyn FnOnce() + Send>;
 
+impl Now {
+    fn is_watched(&self) -> bool {
+        self.seen.is_some_and(|at| at.elapsed() < WATCHED)
+    }
+
+    /// Whether it is time to say that no phone has come through on this network.
+    fn is_quiet(&self, network: &str) -> bool {
+        let expected = self.phones.list.is_empty() || self.fresh.contains(network);
+        let long = self.open.iter().any(|open| open.network == network && open.since.elapsed() > QUIET);
+        expected && long && !self.reached.contains(network)
+    }
+}
+
 impl App {
     /// Err says why it can't start, for the person to read.
     pub async fn start(options: Options) -> Result<Arc<Self>, String> {
-        let Options { port, data, folder, use_clipboard, pretend, menus, keys, tell, arguments } = options;
+        let Options { port, data, folder, use_clipboard, pretend, menus, keys, tell, warn, arguments } = options;
         let place = data.display().to_string();
         let unusable = |error: std::io::Error| format!("Phone Drop can't save its settings in {place}.\n\n{error}");
         std::fs::create_dir_all(data.join("tmp")).map_err(unusable)?;
@@ -132,6 +222,12 @@ impl App {
         let inbox = Inbox::open(&data, folder.clone(), use_clipboard).map_err(unusable)?;
         let outbox = Outbox::open(&data).map_err(unusable)?;
 
+        let phones = Phones::open(&data.join("phones.json"));
+        let ports = Ports::new(&data, port);
+        let (port, own) = Self::take_port(&ports, &phones)?;
+        let page_port = own.local_addr().map_err(unusable)?.port();
+        ports.set_of_page(page_port).map_err(unusable)?;
+
         let places = Places::open(menus, &data.join("menus.txt"));
         let updates = Updates::open(&data, tell);
 
@@ -141,35 +237,65 @@ impl App {
             jobs.into_iter().for_each(|job| job());
         });
         let now = Now {
-            phones: Phones::open(&data.join("phones.json")),
+            phones,
             approved: Approved::open(&data.join("networks.json")),
             networks: Vec::new(),
-            blocked: false,
+            port,
+            shut: None,
+            open: Vec::new(),
+            fresh: HashSet::new(),
+            reached: HashSet::new(),
+            firewalls: Vec::new(),
+            seen: None,
+            looked: None,
             offered: None,
             handled: None,
         };
         let app = Arc::new(Self {
-            port,
+            ports,
+            page_port,
             data,
             folder,
             pretend,
             places,
             keys,
             updates,
+            warn,
+            warned: AtomicBool::new(false),
+            awake: Awake::default(),
             arguments,
             inbox,
             outbox,
             now: Mutex::new(now),
             sites: Default::default(),
             look_again: Notify::new(),
+            moved: AtomicBool::new(true),
             windows,
         });
-        let own = Site::open(Ipv4Addr::LOCALHOST, port, app.clone().laptop_side()).await.map_err(|error| {
-            format!("Another program is using port {port}, maybe an older Phone Drop. Close it and open this one again.\n\n{error}")
-        })?;
-        std::mem::forget(own); // it stays open until the program ends
-        log(format!("started on port {port}"));
+        let own = own.set_nonblocking(true).and_then(|()| TcpListener::from_std(own)).map_err(unusable)?;
+        std::mem::forget(Site::start(own, app.clone().laptop_side())); // it stays open until the program ends
+        let page = if page_port == port { String::new() } else { format!(", with the page on {page_port}") };
+        log(format!("started on port {port}{page}"));
         Ok(app)
+    }
+
+    /// The port for phones, and the page's own one, which is open already.
+    fn take_port(ports: &Ports, phones: &Phones) -> Result<(u16, std::net::TcpListener), String> {
+        let port = ports.for_phones();
+        let error = match ports::for_page(port) {
+            Ok(own) => return Ok((port, own)),
+            Err(error) => error,
+        };
+        log(format!("port {port} is taken: {:?}, {error}", ports::why(port, &error)));
+        let none = |error: &std::io::Error| format!("Phone Drop can't open its page, because no port is free.\n\n{error}");
+        let other = ports.another().ok_or_else(|| none(&error))?;
+        let own = ports::for_page(other).map_err(|error| none(&error))?;
+        // Phones that are linked only know the old one. They may still get in there, or else the page says why not.
+        if !phones.list.is_empty() {
+            return Ok((port, own));
+        }
+        ports.set_for_phones(other).map_err(|error| none(&error))?;
+        Ok((other, own))
     }
 
     fn now(&self) -> MutexGuard<'_, Now> {
@@ -186,69 +312,181 @@ impl App {
 
     pub async fn serve(self: Arc<Self>) {
         let me = self.clone();
-        host::when_network_changes(move || me.look_again.notify_one());
+        host::when_network_changes(move || {
+            me.moved.store(true, Relaxed);
+            me.look_again.notify_one();
+        });
         let me = self.clone();
         tokio::spawn(async move { me.updates.watch().await });
-        let settle = Duration::from_secs(20);
-        let mut busy_until = Instant::now() + settle;
+        let mut busy_until = Instant::now();
         loop {
+            let moved = self.moved.swap(false, Relaxed);
+            if moved {
+                busy_until = Instant::now() + Duration::from_secs(20);
+            }
             // Not knowing where we are counts as not approved.
             let mut here = self.ask_windows(here::connected).await.and_then(Result::ok).unwrap_or_default();
             let name = "Test network".to_string();
-            here.extend(self.pretend.map(|address| Network { id: "test".into(), name, address }));
-            self.follow(here).await;
+            here.extend(self.pretend.map(|address| Network {
+                id: "test".into(),
+                name,
+                address,
+                kind: firewall::HOME,
+                vpn: false,
+            }));
+            self.follow(here, moved).await;
             // Windows needs a moment to recognise a new network. After that, wait until it changes.
-            let pause = Duration::from_secs(if Instant::now() < busy_until || self.now().blocked { 2 } else { 60 });
-            if timeout(pause, self.look_again.notified()).await.is_ok() {
-                busy_until = Instant::now() + settle;
+            let settling = Instant::now() < busy_until;
+            if !settling {
+                self.warn_once();
             }
+            let hoping = {
+                let now = self.now();
+                now.shut.is_some() && now.is_watched()
+            };
+            let pause = Duration::from_secs(if settling || hoping { 2 } else { 60 });
+            let _ = timeout(pause, self.look_again.notified()).await;
+        }
+    }
+
+    /// Phones used to get in, and the person can't know that they don't any more.
+    fn warn_once(&self) {
+        let now = self.now();
+        let unnoticed = now.shut.as_ref().is_some_and(Shut::can_be_opened) && !now.phones.list.is_empty() && !now.is_watched();
+        if unnoticed
+            && !self.warned.swap(true, Relaxed)
+            && let Some(warn) = &self.warn
+        {
+            warn();
         }
     }
 
     /// Listens on approved networks only, and stops the moment this computer is on a different one.
-    async fn follow(self: &Arc<Self>, here: Vec<Network>) {
+    /// `moved`: what was opened before may not work any more, even at the same address.
+    async fn follow(self: &Arc<Self>, here: Vec<Network>, moved: bool) {
         let mut sites = self.sites.lock().await;
-        let wanted: HashSet<(Ipv4Addr, String)> = {
+        {
             let mut now = self.now();
             for network in here.iter().filter(|network| !now.networks.contains(network)) {
                 let answer = if now.approved.has(network) { "approved" } else { "not approved, staying off" };
                 log(format!("on \"{}\": {answer}", network.name));
             }
             now.networks = here;
+        }
+        if moved {
+            let mut gone = Vec::new();
+            for (place, site) in sites.iter() {
+                if !site.answers().await {
+                    gone.push(place.clone());
+                }
+            }
+            for place in gone {
+                log(format!("{} went away for a moment", place.0));
+                sites.remove(&place).unwrap().close().await;
+            }
+        }
+        let shut = self.open_up(&mut sites).await;
+        // No phone knows the old port yet, so nobody notices. If Windows can't say who has it, it may be about to be free.
+        if matches!(shut, Some(Shut::Port(ref by)) if *by != Taken::By(None)) && self.now().phones.list.is_empty() {
+            match self.change_port() {
+                Ok(()) => drop(self.open_up(&mut sites).await),
+                Err(error) => log(format!("could not take another port: {error}")),
+            }
+        }
+    }
+
+    /// Opens what should be open, closes everything else, and finds out what is in the way.
+    async fn open_up(self: &Arc<Self>, sites: &mut HashMap<Place, Site>) -> Option<Shut> {
+        let (wanted, port, watched) = {
+            let now = self.now();
             let approved = now.networks.iter().filter(|network| now.approved.has(network));
-            approved.map(|network| (network.address, network.id.clone())).collect()
+            (approved.cloned().collect::<Vec<_>>(), now.port, now.is_watched())
         };
-        let dropped: Vec<_> = sites.keys().filter(|place| !wanted.contains(place)).cloned().collect();
+        let place_of = |network: &Network| (network.address, port, network.id.clone());
+        let places: HashSet<Place> = wanted.iter().map(place_of).collect();
+        let dropped: Vec<_> = sites.keys().filter(|place| !places.contains(place)).cloned().collect();
         for place in dropped {
             if let Some(site) = sites.remove(&place) {
                 site.close().await; // and with it every phone there
             }
         }
-        let (mut blocked, port) = (false, self.port);
-        for place in wanted {
-            if sites.contains_key(&place) {
-                continue;
-            }
-            // Listening without a rule would make Windows show its own, more confusing question.
-            let lets_in = move || firewall::lets_phones_in(port).unwrap_or(true);
-            if !place.0.is_loopback() && !self.ask_windows(lets_in).await.unwrap_or(true) {
-                blocked = true;
-                continue;
-            }
-            match Site::open(place.0, port, self.clone().phone_side()).await {
-                Ok(site) => {
-                    sites.insert(place, site);
-                }
-                Err(error) => log(format!("could not listen on {} yet: {error}", place.0)), // tried again later
+        // Reading the rules takes a moment, so not while everything is fine and nobody is looking.
+        let mut walls = HashMap::new();
+        if watched || places.iter().any(|place| !sites.contains_key(place)) {
+            let kinds: HashSet<i32> =
+                wanted.iter().filter(|network| !network.address.is_loopback()).map(|network| network.kind).collect();
+            let look = move || {
+                let walls = kinds.into_iter().filter_map(|kind| Some((kind, firewall::wall(port, kind).ok()??)));
+                (walls.collect::<HashMap<_, _>>(), firewall::others())
+            };
+            if let Some((found, others)) = self.ask_windows(look).await {
+                walls = found;
+                let mut now = self.now();
+                (now.firewalls, now.looked) = (others, Some(Instant::now()));
             }
         }
-        self.now().blocked = blocked;
+        let (mut open, mut closed) = (Vec::new(), Vec::new());
+        for network in &wanted {
+            let wall = walls.get(&network.kind).filter(|_| !network.address.is_loopback()).cloned().map(Shut::Firewall);
+            let why = if !is_nearby(network.address.into()) {
+                Some(Shut::Address)
+            } else if let Entry::Vacant(place) = sites.entry(place_of(network)) {
+                // Listening without a rule would make Windows show its own, more confusing question.
+                let ready = TcpSocket::new_v4().and_then(|socket| socket.bind((network.address, port).into()).map(|()| socket));
+                match ready.and_then(|socket| if wall.is_none() { socket.listen(1024).map(Some) } else { Ok(None) }) {
+                    Ok(None) => wall,
+                    Ok(Some(listener)) => {
+                        place.insert(Site::start(listener, self.clone().phone_side(&network.id)));
+                        None
+                    }
+                    Err(error) => match ports::why(port, &error) {
+                        Some(taken) => Some(Shut::Port(taken)),
+                        None => continue, // it has just got this address, or lost it
+                    },
+                }
+            } else {
+                wall
+            };
+            match why {
+                Some(why) => closed.push((&network.id, why)),
+                None => open.push(Open { network: network.id.clone(), address: network.address, since: Instant::now() }),
+            }
+        }
+        // One way in is enough.
+        let shut = closed.into_iter().find(|(id, _)| !open.iter().any(|open| open.network == **id)).map(|(_, why)| why);
+        let mut now = self.now();
+        for place in &mut open {
+            if let Some(before) =
+                now.open.iter().find(|before| (&before.network, before.address) == (&place.network, place.address))
+            {
+                place.since = before.since;
+            }
+        }
+        if shut != now.shut {
+            log(shut.as_ref().map_or("phones can get in again".into(), |why| format!("phones can't get in: {why:?}")));
+        }
+        (now.open, now.shut) = (open, shut.clone());
+        shut
+    }
+
+    /// Phones that know the old port have to be linked again. They are taken off the list, because whatever
+    /// has that port now can hear their keys.
+    fn change_port(&self) -> Result<(), String> {
+        let port = self.ports.another().ok_or("No other port is free.")?;
+        let mut now = self.now();
+        let before: Vec<String> = now.phones.list.iter().map(|phone| phone.id.clone()).collect();
+        let changed = now.phones.forget_all().and_then(|()| self.ports.move_phones(port, self.page_port));
+        changed.map_err(|error| error.to_string())?;
+        before.iter().for_each(|phone| self.outbox.for_any_instead(phone));
+        now.port = port;
+        log(format!("changed to port {port}"));
+        Ok(())
     }
 
     /// After the person changed something about networks.
     async fn follow_now(self: &Arc<Self>) {
         let here = self.now().networks.clone();
-        self.follow(here).await;
+        self.follow(here, false).await;
         self.look_again.notify_one();
     }
 
@@ -354,7 +592,7 @@ async fn careful(request: Request, next: Next) -> Response {
 // ----------------------------------------------------------------- the phone's side
 
 impl App {
-    fn phone_side(self: Arc<Self>) -> Router {
+    fn phone_side(self: Arc<Self>, network: &str) -> Router {
         Router::new()
             .route("/{key}/", get(phone_page))
             .route("/{key}/Phone%20Drop.shortcut", get(shortcut))
@@ -369,9 +607,28 @@ impl App {
             .route_layer(from_fn_with_state(self.clone(), with_key))
             .route("/", get(front_door))
             .fallback(elsewhere)
+            .layer(from_fn_with_state((self.clone(), network.to_string()), arrival))
             .layer(from_fn(careful))
             .with_state(self)
     }
+}
+
+/// Something came through on this network. While it is large and on its way, the laptop stays awake.
+async fn arrival(
+    State((app, network)): State<(Arc<App>, String)>,
+    ConnectInfo(Caller(from)): ConnectInfo<Caller>,
+    request: Request,
+    next: Next,
+) -> Response {
+    {
+        let mut now = app.now();
+        // This computer can always reach itself, so that says nothing.
+        if !now.networks.iter().any(|network| from == network.address) && !now.reached.contains(&network) {
+            now.reached.insert(network);
+        }
+    }
+    let answer = next.run(request.map(|body| app.awake.during(body))).await;
+    answer.map(|body| app.awake.during(body))
 }
 
 /// A Shortcut shows the answer to what it sent, so one with an old address says what to do.
@@ -660,11 +917,11 @@ async fn collect_file(
 /// All photos and files as one ZIP, made while it is sent. They count as collected once all of it is there.
 async fn collect_all(State(app): Shared, UrlPath((key, name)): UrlPath<(String, String)>) -> Answer {
     let phone = app.phone(&key);
-    let (mut entries, mut ids) = (Vec::<Entry>::new(), Vec::new());
+    let (mut entries, mut ids) = (Vec::<zip::Entry>::new(), Vec::new());
     for item in app.outbox.waiting_for(&phone).into_iter().rev().filter(|item| item.path.is_some()) {
         let taken = |name: &str| entries.iter().any(|entry| entry.name.eq_ignore_ascii_case(name));
         let name = free_name(&item.name, taken);
-        entries.push(Entry { name, path: item.path, size: item.size, sum: None, changed: host::local_time_of(item.at) });
+        entries.push(zip::Entry { name, path: item.path, size: item.size, sum: None, changed: host::local_time_of(item.at) });
         ids.push(item.id);
     }
     if entries.is_empty() {
@@ -736,7 +993,7 @@ impl App {
 /// and the second can't add a header of its own.
 async fn from_own_page(State(app): Shared, request: Request, next: Next) -> Response {
     let host = host_of(request.headers());
-    let named = ["localhost", "127.0.0.1"].iter().any(|name| host == format!("{name}:{}", app.port));
+    let named = ["localhost", "127.0.0.1"].iter().any(|name| host == format!("{name}:{}", app.page_port));
     let ours = request.method() == "GET" || request.headers().get("x-phone-drop").is_some_and(|value| value == "1");
     if !named || !ours {
         return refuse(StatusCode::FORBIDDEN, "Not allowed");
@@ -745,13 +1002,23 @@ async fn from_own_page(State(app): Shared, request: Request, next: Next) -> Resp
 }
 
 async fn state(State(app): Shared) -> Response {
-    let (networks, blocked, phones, code) = {
+    let (networks, shut, port, firewalls, phones, code) = {
         let mut now = app.now();
+        now.seen = Some(Instant::now());
+        if now.looked.is_none_or(|at| at.elapsed() > WATCHED) {
+            app.look_again.notify_one();
+        }
         let code = now.phones.number();
         let mut seen = HashSet::new();
         let here = now.networks.iter().filter(|network| seen.insert(network.id.clone()));
         let mut rows: Vec<_> = here
-            .map(|network| json!({ "id": network.id, "name": network.name, "here": true, "approved": now.approved.has(network) }))
+            .map(|network| {
+                let open = now.open.iter().find(|open| open.network == network.id);
+                json!({
+                    "id": network.id, "name": network.name, "here": true, "approved": now.approved.has(network), "vpn": network.vpn,
+                    "address": open.map(|open| open.address), "quiet": now.is_quiet(&network.id),
+                })
+            })
             .collect();
         let away = now.approved.names.iter().filter(|(id, _)| !seen.contains(*id));
         rows.extend(away.map(|(id, name)| json!({ "id": id, "name": name, "here": false, "approved": true })));
@@ -760,7 +1027,8 @@ async fn state(State(app): Shared) -> Response {
         let phones = phones.map(|phone| {
             json!({ "id": phone.id, "name": phone.name, "linked": phone.linked, "used": phone.used, "chosen": chosen == Some(&phone.id) })
         });
-        (rows, now.blocked, serde_json::Value::from_iter(phones), code)
+        let shut = now.shut.as_ref().map(Shut::for_page);
+        (rows, shut, now.port, now.firewalls.clone(), Value::from_iter(phones), code)
     };
     let mut waiting = app.outbox.rows();
     // The page asks often, and shows only how a text begins.
@@ -768,7 +1036,10 @@ async fn state(State(app): Shared) -> Response {
     let answer = json!({
         "name": host::name(),
         "networks": networks,
-        "blocked": blocked,
+        "shut": shut,
+        "port": port,
+        "firewalls": firewalls,
+        "named": host::as_address(&host::name()).is_some(),
         "phones": phones,
         "code": code,
         "startsByItself": autostart::is_on(),
@@ -782,10 +1053,18 @@ async fn state(State(app): Shared) -> Response {
     ([(header::CONTENT_TYPE, "application/json")], answer.to_string()).into_response()
 }
 
-/// What a new phone scans. It lets one phone in, so only this computer's browser gets it.
-async fn code(State(app): Shared) -> Answer {
-    let code = app.now().phones.code().map_err(failed)?;
-    let address = format!("http://{}.local:{}/{code}/", host::name().to_lowercase(), app.port);
+/// What a new phone scans. It lets one phone in, so only this computer's browser gets it. With
+/// "?on=192.168.0.2" it has that address instead of the name.
+async fn code(State(app): Shared, uri: Uri) -> Answer {
+    let (code, port, open) = {
+        let mut now = app.now();
+        (now.phones.code().map_err(failed)?, now.port, now.open.iter().map(|open| open.address.to_string()).collect::<Vec<_>>())
+    };
+    let address = match uri.query().and_then(|query| query.split('&').find_map(|part| part.strip_prefix("on="))) {
+        Some(number) => open.into_iter().find(|address| address == number),
+        None => host::as_address(&host::name()).or(open.into_iter().next()),
+    };
+    let address = format!("http://{}:{port}/{code}/", address.ok_or_else(not_found)?);
     let code = QrCode::encode_text(&address, QrCodeEcc::Medium).map_err(|_| not_found())?;
     let mut dots = String::new();
     for y in 0..code.size() {
@@ -851,7 +1130,7 @@ async fn act(State(app): Shared, UrlPath(action): UrlPath<String>) -> Answer {
         "folder" => host::open(&app.folder.to_string_lossy()),
         "allow-phones" => {
             // Windows asks the person, so this may take a while.
-            let port = app.port;
+            let port = app.now().port;
             let asked = spawn_blocking(move || {
                 host::prepare_thread();
                 firewall::ask(port)
@@ -860,6 +1139,19 @@ async fn act(State(app): Shared, UrlPath(action): UrlPath<String>) -> Answer {
                 return Err(refuse(StatusCode::CONFLICT, "Windows didn't get permission. Try again and click Yes."));
             }
             log("allowed through Windows Firewall");
+            app.follow_now().await;
+            if app.now().shut.as_ref().is_some_and(|why| matches!(why, Shut::Firewall(wall) if wall.can_be_opened())) {
+                let how = "Windows Firewall still keeps phones out. Open its settings, choose Allow an app through firewall, and tick Phone Drop.";
+                return Err(refuse(StatusCode::CONFLICT, how));
+            }
+        }
+        // Where the person finds the rules, or the switch that blocks everything.
+        "firewall" => {
+            let rules = matches!(app.now().shut, Some(Shut::Firewall(Wall::Rule(_))));
+            host::open(if rules { "wf.msc" } else { "windowsdefender://network" });
+        }
+        "change-port" => {
+            app.change_port().map_err(failed)?;
             app.follow_now().await;
         }
         "look-for-updates" => app.updates.look(true).await.map_err(|why| refuse(StatusCode::BAD_GATEWAY, why))?,
@@ -882,6 +1174,7 @@ async fn act_on(State(app): Shared, UrlPath((action, id)): UrlPath<(String, Stri
             let network = app.now().networks.iter().find(|network| network.id == id).cloned();
             let network = network.ok_or_else(|| refuse(StatusCode::CONFLICT, "The laptop is no longer on that network."))?;
             app.now().approved.add(&network).map_err(failed)?;
+            app.now().fresh.insert(network.id.clone());
             log(format!("approved \"{}\"", network.name));
             app.follow_now().await;
         }
@@ -925,17 +1218,24 @@ async fn act_on(State(app): Shared, UrlPath((action, id)): UrlPath<(String, Stri
 /// One address to reach us on. Closing it cuts off everyone who came in that way.
 struct Site {
     task: JoinHandle<()>,
+    address: Option<SocketAddr>,
     _open: watch::Sender<()>,
 }
 
 impl Site {
-    async fn open(address: Ipv4Addr, port: u16, side: Router) -> std::io::Result<Self> {
-        let listener = TcpListener::bind((address, port)).await?;
+    fn start(listener: TcpListener, side: Router) -> Self {
         let (open, watching) = watch::channel(());
+        let address = listener.local_addr();
         let task = tokio::spawn(async move {
             let _ = axum::serve(Door { listener, watching }, side.into_make_service_with_connect_info::<Caller>()).await;
         });
-        Ok(Self { task, _open: open })
+        Self { task, address: address.ok(), _open: open }
+    }
+
+    /// Whether this computer still gets in there. Being slow doesn't count as no.
+    async fn answers(&self) -> bool {
+        let Some(address) = self.address else { return false };
+        !matches!(timeout(Duration::from_secs(4), TcpStream::connect(address)).await, Ok(Err(_)))
     }
 
     async fn close(self) {
@@ -1045,6 +1345,90 @@ mod tests {
             assert_eq!(part(all), None, "{all}");
         }
         assert_eq!(part_of(&HeaderMap::new(), 100), None);
+    }
+
+    fn network(id: &str, address: [u8; 4]) -> Network {
+        Network { id: id.into(), name: id.into(), address: address.into(), kind: firewall::PUBLIC, vpn: false }
+    }
+
+    /// The first line of the answer. None if nobody is there, or it was cut off.
+    async fn ask(address: [u8; 4], port: u16, request: String) -> Option<String> {
+        let mut line = TcpStream::connect((Ipv4Addr::from(address), port)).await.ok()?;
+        line.write_all(request.as_bytes()).await.ok()?;
+        let mut answer = [0; 12];
+        line.read_exact(&mut answer).await.ok()?;
+        Some(String::from_utf8_lossy(&answer).into())
+    }
+
+    /// As if this computer went from one network to another, with something on its way in each direction.
+    #[tokio::test]
+    async fn it_follows_from_network_to_network() {
+        let data = std::env::temp_dir().join(format!("phone_drop_{}", host::random_id().unwrap()));
+        std::fs::create_dir(&data).unwrap();
+        std::fs::write(data.join("networks.json"), r#"{"home": "Home", "campus": "Campus"}"#).unwrap();
+        let port = Ports::new(&data, 21_000).another().unwrap();
+        let options = Options {
+            port,
+            data: data.clone(),
+            folder: data.join("files"),
+            use_clipboard: false,
+            pretend: None,
+            menus: Vec::new(),
+            keys: None,
+            tell: None,
+            warn: None,
+            arguments: Vec::new(),
+        };
+        let app = App::start(options).await.unwrap();
+        let _ = std::panic::take_hook(); // failures belong on the screen here, not in the log
+        let (home, cafe) = ([127, 0, 0, 2], [127, 0, 0, 3]);
+        let (key, code) = {
+            let mut now = app.now();
+            let code = now.phones.code().unwrap();
+            (now.phones.link(&code, home.into(), "iPhone").unwrap().unwrap(), code)
+        };
+        let hello = || format!("GET /{key}/box HTTP/1.1\r\nHost: x\r\n\r\n");
+        let ok = Some("HTTP/1.1 200".to_string());
+
+        app.follow(vec![network("home", home), network("cafe", cafe)], true).await;
+        assert_eq!(ask(home, port, hello()).await, ok);
+        assert_eq!(ask(cafe, port, hello()).await, None, "Wi-Fi and cable at once, and only one is approved");
+
+        let mut upload = TcpStream::connect((Ipv4Addr::from(home), port)).await.unwrap();
+        upload
+            .write_all(format!("POST /{key}/send HTTP/1.1\r\nHost: x\r\nContent-Length: 9000000\r\n\r\nhalf").as_bytes())
+            .await
+            .unwrap();
+        let coming = || std::fs::read_dir(data.join("tmp")).unwrap().count();
+        while coming() == 0 {
+            sleep(Duration::from_millis(20)).await;
+        }
+        // The other one gives this computer the same address. What was coming in is not for there.
+        app.follow(vec![network("cafe", home)], true).await;
+        let mut rest = Vec::new();
+        let cut = timeout(Duration::from_secs(10), upload.read_to_end(&mut rest)).await;
+        assert!(cut.is_ok_and(|_| !String::from_utf8_lossy(&rest).contains(" 200 ")));
+        assert_eq!(ask(home, port, hello()).await, None);
+        while coming() > 0 {
+            sleep(Duration::from_millis(20)).await;
+        }
+
+        // Back home with another address, and then the same one again after it was away for a moment.
+        app.follow(vec![network("home", cafe)], true).await;
+        assert_eq!((ask(cafe, port, hello()).await, ask(home, port, hello()).await), (ok.clone(), None));
+        app.sites.lock().await.values().for_each(|site| site.task.abort());
+        sleep(Duration::from_millis(50)).await;
+        app.follow(vec![network("home", cafe)], true).await;
+        assert_eq!(ask(cafe, port, hello()).await, ok, "opened again");
+        assert!(app.now().shut.is_none() && app.now().open.len() == 1);
+
+        // Everyone on the internet could come in there, so it isn't even tried.
+        app.follow(vec![network("campus", [8, 8, 8, 8])], true).await;
+        assert_eq!(app.now().shut, Some(Shut::Address));
+        assert_eq!(ask(cafe, port, format!("GET /{code}/ HTTP/1.1\r\nHost: x\r\n\r\n")).await, None);
+        app.follow(Vec::new(), true).await;
+        assert!(app.now().shut.is_none() && app.now().open.is_empty() && app.now().phones.list.len() == 1);
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]

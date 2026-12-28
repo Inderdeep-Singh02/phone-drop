@@ -33,6 +33,7 @@
   .step > div { flex: 1; min-width: 0; }
   .number { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--line); display: grid; place-items: center; font-size: 13px; font-weight: 600; }
   .done .number { background: var(--accent); border-color: var(--accent); color: var(--on); }
+  #help { margin-top: 10px; } #help ul { margin: 8px 0; padding-left: 18px; } #help li { margin-bottom: 4px; } #help p { margin: 8px 0 0; }
   .code { width: 200px; height: 200px; border-radius: 8px; margin-top: 10px; display: block; background: #fff; }
   textarea { width: 100%; min-height: 76px; resize: vertical; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 9px 11px; margin-bottom: 10px; display: block; }
   .over { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
@@ -81,14 +82,16 @@
   </section>
 
   <section id="setup" class="card" hidden>
-    <h2>Set up</h2>
-    <div class="step" id="step1"><span class="number">1</span><div><b>Turn it on for this network</b>
+    <h2 id="setup-title">Set up</h2>
+    <div class="step" id="step1"><span class="number" id="step1-number">1</span><div><b id="step1-title">Turn it on for this network</b>
       <div class="soft" id="about-on">Only on your home Wi-Fi or your own hotspot. Windows asks for permission once.</div>
       <div id="here"></div>
       <label class="soft" id="too-row" style="display:block;margin-top:10px"><input type="checkbox" id="too" checked> Start with Windows</label></div></div>
     <div class="step" id="step2"><span class="number">2</span><div><b>Scan this with your phone's camera</b>
       <div class="soft">The code works for one phone, for 10 minutes.</div>
-      <img class="code" id="code" alt="Code to scan" hidden></div></div>
+      <img class="code" id="code" alt="Code to scan" hidden>
+      <div class="soft" id="by-number" style="margin-top:8px" hidden>This laptop's name has letters that phones can't look up, so the code has its address in numbers. If your phone can't find it later, link it again.</div>
+      <details class="soft" id="help" hidden><summary>Didn't work?</summary><div id="tips"></div></details></div></div>
   </section>
 
   <section id="send">
@@ -114,7 +117,7 @@ const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.crea
 const clock = at => new Date(at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const day = at => new Date(at * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e9).toFixed(1) + ' GB';
-let shown = {}, wantCode = false, busy = false, blocked = false, codeFor = null, phones = null, off = false, all = false, version = null, restarting = 0, limit = Infinity;
+let shown = {}, wantCode = false, busy = false, shut = null, codeFor = null, phones = null, off = false, all = false, version = null, restarting = 0, pointed = false, limit = Infinity;
 const NEWEST = 5, opened = new Set();
 
 function trouble(text) { $('trouble').textContent = text || ''; $('trouble').hidden = !text; }
@@ -185,7 +188,8 @@ function waits(item, names) {
 }
 
 const network = n => el('div', { className: 'line' },
-  el('span', { className: 'grow', textContent: n.name + (n.here ? '' : ' (not here now)') }),
+  el('span', { className: 'grow', textContent: n.name + (n.here ? n.vpn ? ' (VPN)' : '' : ' (not here now)') }),
+  ...(n.quiet ? [el('span', { className: 'soft', textContent: 'No phone yet' }), button('Why?', () => { $('help').open = true; showCode(); }, { about: n.name })] : []),
   n.approved ? button('Stop using', () => act('disapprove/' + encodeURIComponent(n.id)), { about: n.name })
     : button('Approve', () => act('approve/' + encodeURIComponent(n.id)), { about: n.name }));
 
@@ -202,15 +206,50 @@ const choices = phones => [el('option', { value: 'any', textContent: 'Any phone'
 async function turnOn(id) {
   const too = !$('too-row').hidden && $('too').checked;
   busy = true;
-  if (await act('approve/' + encodeURIComponent(id)) && (!too || await act('start-by-itself/on')) && blocked) await act('allow-phones');
+  if (await act('approve/' + encodeURIComponent(id)) && (!too || await act('start-by-itself/on')) && shut && WHY[shut.why](shut)[2] === allow) await act('allow-phones');
   busy = false;
   refresh();
 }
 async function allow() { busy = true; refresh(); await act('allow-phones'); busy = false; refresh(); }
-function setUp({ networks, blocked, none, busy }) {
+const openFirewall = () => act('firewall');
+const changePort = () => confirm('Your linked phones then have to scan the code again. Continue?') && act('change-port');
+
+// Why phones can't get in on an approved network, and the button that helps.
+const WHY = {
+  ask: () => ['Windows asks for permission once.', 'Allow in Windows Firewall', allow],
+  'against-us': () => ['Windows Firewall has a rule that keeps phones out. Windows adds it when its question is answered with Cancel.', 'Allow in Windows Firewall', allow],
+  rule: s => [`The rule "${s.name}" in Windows Firewall keeps phones out. If it's yours to change, turn it off there under Inbound Rules.`, 'Open Windows Firewall', openFirewall],
+  everything: () => ['Windows Firewall blocks all incoming connections. Open its settings, choose the network marked as active, and untick the box under Incoming connections.', 'Open its settings', openFirewall],
+  company: () => ["On this network, the company behind the laptop decides who gets in, and phones don't. Use your phone's hotspot instead."],
+  program: s => [`${s.name || 'Another program'} is using port ${s.port}, where your phone looks for this laptop. Close it, and your phone gets in again.`, 'Use another port', changePort],
+  person: s => [`Phone Drop is also open for somebody else who is signed in on this laptop, and only one of you can have port ${s.port}, where your phone looks for it.`, 'Use another port', changePort],
+  windows: s => [`Windows is keeping port ${s.port} for itself, where your phone looks for this laptop. Hyper-V, WSL and Docker can cause this. Often it's over after a restart.`, 'Use another port', changePort],
+  address: () => ["This isn't a home network or a hotspot: devices here can be reached from outside. Phone Drop stays off. Use your phone's hotspot instead."],
+};
+function setUp({ networks, shut, none, busy }) {
   const row = (text, click) => el('p', { style: 'margin:10px 0 0' }, button(text, click, { className: 'main', disabled: busy }));
   if (none) return [el('p', { className: 'soft', textContent: 'The laptop is not on any network right now.' })];
-  return blocked ? [row('Allow in Windows Firewall', allow)] : networks.map(n => row('Use on ' + n.name, () => turnOn(n.id)));
+  if (!shut) return networks.map(n => row('Use on ' + n.name, () => turnOn(n.id)));
+  const [why, text, click] = WHY[shut.why](shut);
+  return [el('div', { className: 'soft', textContent: why }), ...(click ? [row(text, click)] : [])];
+}
+
+const list = names => names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names.at(-1) : names[0];
+function tips({ open, code, on, off, vpn, firewalls, named, quiet }) {
+  const point = (...parts) => el('li', {}, ...parts), bold = text => el('b', { textContent: text });
+  const second = named || on.length > 1;
+  return [
+    ...(quiet ? [el('p', { textContent: 'No phone has come through yet. These are the usual reasons:' })] : []),
+    el('ul', {},
+      point('Phone and laptop have to be on the same network. The laptop is on ', bold(list(on.map(n => n.name))), '.'),
+      vpn.length ? point('This laptop has a VPN on: ', bold(list(vpn)), '. Turn it off, and any on the phone too.') : point('Turn off any VPN, on the phone and on the laptop.'),
+      point("Guest, hotel and office networks often keep devices apart. Use your phone's hotspot there."),
+      ...(off.length ? [point('The laptop is on ', bold(list(off)), ' too. If your phone is there, approve it in Settings.')] : []),
+      ...firewalls.map(name => point('Allow Phone Drop in ', bold(name), ' too. It has a firewall of its own.'))),
+    ...(second ? [el('p', { textContent: "If the phone says that it can't find the address, scan this code instead. It has the laptop's address in numbers, and works until the laptop gets another one. Then link the phone again." })] : []),
+    ...(second && open ? on.flatMap(n => [
+      ...(on.length > 1 ? [el('p', { textContent: 'On ' + n.name + ':' })] : []),
+      el('img', { className: 'code', src: `/code.svg?on=${n.address}&${code}`, alt: `Code to scan, with the address ${n.address}` })]) : [])];
 }
 
 const faster = ({ keys, menus }) => ['Without this page: copy text, a picture or files and ',
@@ -242,20 +281,29 @@ async function refresh() {
   if (!$('news').hidden) draw('news', { newer: now.update.newer, busy: now.update.installing || Date.now() < restarting, now: version }, news);
   $('version').textContent = 'Version ' + version;
   $('updates').checked = now.update.looks;
-  const here = now.networks.filter(n => n.here), approved = here.some(n => n.approved), usable = approved && !now.blocked;
+  const here = now.networks.filter(n => n.here), approved = here.some(n => n.approved), usable = approved && !now.shut;
   const linked = now.phones.length > 0;
   if (phones !== null && now.phones.length > phones) wantCode = false; // the one the code was for
   phones = now.phones.length;
+  shut = now.shut && { ...now.shut, port: now.port };
+  const lost = approved && shut && linked;
   $('setup').hidden = usable && linked && !wantCode;
-  blocked = now.blocked;
+  $('setup-title').textContent = lost ? "Your phone can't reach this laptop" : 'Set up';
+  $('step1-title').textContent = approved && shut ? 'Let phones in' : 'Turn it on for this network';
   $('step1').classList.toggle('done', usable);
   $('step2').classList.toggle('done', linked);
-  $('about-on').hidden = usable;
+  $('step1-number').hidden = $('step1-title').hidden = $('step2').hidden = lost;
+  $('about-on').hidden = approved;
   $('too-row').hidden = now.networks.some(n => n.approved);
-  const show = usable && !$('setup').hidden;
+  const show = usable && !$('setup').hidden, on = here.filter(n => n.address), real = here.filter(n => !n.vpn);
   if (show && ($('code').hidden || codeFor !== now.code)) $('code').src = '/code.svg?' + (codeFor = now.code);
   $('code').hidden = !show;
-  draw('here', { networks: approved ? [] : here, blocked: approved && blocked, none: !here.length, busy }, setUp);
+  $('help').hidden = !show || !on.length;
+  const quiet = on.some(n => n.quiet);
+  if (show && quiet && !pointed) pointed = $('help').open = true;
+  $('by-number').hidden = !show || now.named;
+  if (on.length) draw('tips', { open: show && $('help').open, code: now.code, on, off: real.filter(n => !n.approved).map(n => n.name), vpn: here.filter(n => n.vpn).map(n => n.name), firewalls: now.firewalls, named: now.named, quiet }, tips);
+  draw('here', { networks: approved ? [] : real.length ? real : here, shut: approved ? shut : null, none: !here.length, busy }, setUp);
   draw('networks', now.networks, list => list.map(network));
   draw('phones', now.phones, list => list.map(phone));
   const several = now.phones.length > 1, chosen = now.phones.find(p => p.chosen), names = several ? Object.fromEntries(now.phones.map(p => [p.id, p.name])) : {};
@@ -419,7 +467,9 @@ $('look').onclick = async () => {
   look.textContent = ok && $('news').hidden ? 'This is the newest' : old;
   setTimeout(() => { look.textContent = old; look.disabled = false; }, ok ? 3000 : 0);
 };
-$('show-code').onclick = async () => { wantCode = true; settings(false); await refresh(); scrollTo({ top: 0 }); };
+async function showCode() { wantCode = true; settings(false); await refresh(); scrollTo({ top: 0 }); }
+$('show-code').onclick = showCode;
+$('help').ontoggle = refresh;
 $('more').onclick = () => { all = !all; refresh(); };
 // Nothing is asked for while nobody is looking.
 let timer;

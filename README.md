@@ -100,7 +100,11 @@ you send. Every update is signed, and Phone Drop refuses one that doesn't come f
 
 | Problem | Try |
 | --- | --- |
-| The phone can't find the laptop | Check that both are on the same network and that it's approved. Some guest and office networks keep devices apart. |
+| The phone can't find the laptop | Open Phone Drop on the laptop: if something keeps phones out, it says what. Check that both are on the same network, then choose **Settings > Show code** and open **Didn't work?**. |
+| It stopped working with a VPN on | Turn the VPN off on the phone and on the laptop, or allow devices on the local network in its settings. |
+| You're on guest, hotel, school or office Wi-Fi | These often keep devices apart, and nothing on the laptop can change that. Turn on your phone's hotspot, connect the laptop to it, and approve it. |
+| It worked until the laptop got another address | The phone was linked with the code in numbers. Link it again, with the first code if your phone can open it. |
+| You have another firewall or antivirus program | Allow Phone Drop in it too. |
 | "This address doesn't work any more" | On the laptop, choose **Settings > Show code** and scan it. In a Shortcut you made, paste the new address from the page that opens. |
 | "Could not find the shortcut" | It was added under another name, such as **Phone Drop 2**. In **Shortcuts**, touch and hold it, choose **Rename**, and call it **Phone Drop**. |
 | It gets stuck at the top of the screen with a stop button | Your phone is waiting for your permission. Run it in the **Shortcuts** app and choose **Always Allow**. It asks once for text, once for photos and once for files. |
@@ -113,7 +117,7 @@ you send. Every update is signed, and Phone Drop refuses one that doesn't come f
 
 In **Settings**, untick **Start with Windows** and **Show in the Start menu and under Send to**. Then right-click the icon near
 the clock, choose **Quit**, and delete `PhoneDrop.exe`. Its list and settings are in `%LOCALAPPDATA%\PhoneDrop`, and its
-firewall rule is called **Phone Drop app**.
+firewall rule's name starts with **Phone Drop app**.
 
 ## More
 

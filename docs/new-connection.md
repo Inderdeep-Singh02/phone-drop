@@ -1,0 +1,5 @@
+- **Says why your phone can't get in:** a firewall rule, a VPN, a company network or another program in the way, and what to do about it.
+- **"Didn't work?" under the code** has the usual reasons and a second code for phones that can't find the laptop by name.
+- **Stays awake** while something large is on its way.
+- **Works on more laptops:** with long names, with a company VPN on, and when another program has its port.
+- **Sharp icon** near the clock on every screen.

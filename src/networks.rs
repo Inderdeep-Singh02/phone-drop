@@ -10,6 +10,10 @@ pub struct Network {
     pub id: String,
     pub name: String,
     pub address: Ipv4Addr,
+    /// How Windows Firewall sees it: see firewall.rs.
+    pub kind: i32,
+    /// A VPN that is on. Phones aren't there.
+    pub vpn: bool,
 }
 
 /// The networks the person has said yes to, kept in a file.

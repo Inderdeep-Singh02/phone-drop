@@ -44,7 +44,7 @@ pub fn while_busy<T>(what: &str, page: &str, data: &Path, work: impl FnOnce() ->
     })
 }
 
-fn say(title: &str, text: &str, page: &str, data: &Path) {
+pub fn say(title: &str, text: &str, page: &str, data: &Path) {
     if let Err(error) = try_to(title, text, page, data) {
         crate::journal::log(format!("could not show a message: {error}"));
     }

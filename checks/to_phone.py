@@ -60,5 +60,6 @@ try:
     [a.page("unsend/"+x["id"]) for x in rows()]; a.page("send/text",b"words"); a.page("send/file/p.jpg",jpg); a.page("send/file/d.pdf",pdf); w=json.loads(a.phone("GET","get")[1])
     check("a Shortcut of one's own gets it all",w["text"]=="words" and [fetch(x)[1] for x in w["files"]]==[jpg,pdf] and w["message"]=="The text is ready to paste. Saved 2 files.",w); time.sleep(.2); w=json.loads(a.phone("GET","get")[1]); check("and only once","text" not in w and w["files"]==[],w)
     n=a.data; a.page("send/file/last.zip",b"zip"); a.stop(tidy=False); check("left over",len(list((n/"waiting").iterdir()))>0); a.p=c.subprocess.Popen([c.EXE,"--tray","--port",str(a.port),"--data",str(n),"--save-to",str(n/"files"),"--no-clipboard","--pretend-network",PHONE]); time.sleep(1.5); check("starting again clears the box",a.state()["waiting"]==[] and not list((n/"waiting").iterdir())); check("the phone stays linked",a.phone("GET","box")[0]==200)
+    a.link(); one=a.state()["phones"][1]["id"]; a.page("send-to/"+one); a.page("send/text",b"for one"); had=a.state()["waiting"][0]["to"]; r=a.page("change-port"); w=a.state(); check("after a change of port, what waited is for any phone",r[0]==200 and had and not w["phones"] and w["waiting"][0]["to"] is None,(r[:2],had,w["waiting"]))
 finally: a.stop()
 c.done("laptop to phone")

@@ -1,25 +1,29 @@
 //! Starting, staying on and quitting, and a few things only Windows knows.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
-use tray_icon::{Icon, TrayIconBuilder};
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, FILETIME, GetLastError, HANDLE, LPARAM, SYSTEMTIME, WPARAM};
+use tray_icon::menu::Menu;
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, FILETIME, GetLastError, HANDLE, HWND, LPARAM, LRESULT, SYSTEMTIME, WPARAM,
+};
 use windows::Win32::NetworkManagement::IpHelper::{MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW, NotifyUnicastIpAddressChange};
 use windows::Win32::Networking::WinSock::AF_INET;
 use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
-use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::SystemInformation::{ComputerNameDnsHostname, GetComputerNameExW, GetLocalTime};
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{GUID, HSTRING, w};
+use windows::core::{GUID, HSTRING, PWSTR, w};
 
 use crate::firewall;
 
@@ -52,9 +56,21 @@ pub fn message(text: &str) {
     unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Phone Drop"), MB_OK | MB_ICONINFORMATION) };
 }
 
-/// The name phones find this computer by.
+/// The name phones find this computer by. %COMPUTERNAME% is another one: Windows cuts it to 15 letters.
 pub fn name() -> String {
-    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "this computer".into())
+    static NAME: OnceLock<String> = OnceLock::new(); // changing it needs a restart
+    let ask = || {
+        let (mut name, mut length) = ([0u16; 256], 256);
+        unsafe { GetComputerNameExW(ComputerNameDnsHostname, Some(PWSTR(name.as_mut_ptr())), &mut length) }.ok()?;
+        Some(String::from_utf16_lossy(&name[..length as usize])).filter(|name| !name.is_empty())
+    };
+    NAME.get_or_init(|| ask().or_else(|| std::env::var("COMPUTERNAME").ok()).unwrap_or_else(|| "this computer".into())).clone()
+}
+
+/// The name as an address, if phones can look it up. They write other letters in a way that Windows doesn't answer to.
+pub fn as_address(name: &str) -> Option<String> {
+    let plain = !name.is_empty() && name.chars().all(|letter| letter.is_ascii_alphanumeric() || "-_".contains(letter));
+    plain.then(|| format!("{}.local", name.to_ascii_lowercase()))
 }
 
 // --------------------------------------------------------------- one at a time
@@ -114,6 +130,9 @@ pub fn run_until_quit(pressed: impl Fn()) {
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
             if message.message == WM_HOTKEY {
                 pressed();
+            } else if message.message == WM_TIMER && message.hwnd.is_invalid() {
+                let _ = KillTimer(None, message.wParam.0);
+                look_after_tray();
             }
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
@@ -121,14 +140,61 @@ pub fn run_until_quit(pressed: impl Fn()) {
     }
 }
 
-/// The icon next to the clock. A click opens the page and a right-click the menu.
-pub fn tray_icon() -> TrayIconBuilder {
-    let picture = std::io::Cursor::new(include_bytes!("../assets/icon_32.png"));
-    let mut reader = png::Decoder::new(picture).read_info().expect("bad embedded icon");
-    let mut pixels = vec![0; reader.output_buffer_size().expect("bad embedded icon")];
-    reader.next_frame(&mut pixels).expect("bad embedded icon");
-    let icon = Icon::from_rgba(pixels, 32, 32).expect("bad embedded icon");
-    TrayIconBuilder::new().with_icon(icon).with_menu_on_left_click(false)
+// ------------------------------------------------------------ the icon near the clock
+
+const ABOUT_TRAY: &str = "Phone Drop";
+
+thread_local! {
+    static TRAY: RefCell<Option<TrayIcon>> = const { RefCell::new(None) };
+}
+
+/// Windows tells every window this when the taskbar is there again, and when the scale of the screen changes.
+fn taskbar_is_new() -> u32 {
+    static MESSAGE: OnceLock<u32> = OnceLock::new();
+    *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
+}
+
+/// In exactly the size that the taskbar shows, from the program's own icon, which has them all.
+fn icon() -> Option<Icon> {
+    let size = unsafe {
+        let taskbar = FindWindowW(w!("Shell_TrayWnd"), None).map_or(0, |taskbar| GetDpiForWindow(taskbar));
+        GetSystemMetricsForDpi(SM_CXSMICON, if taskbar == 0 { GetDpiForSystem() } else { taskbar }) as u32
+    };
+    Icon::from_resource(1, Some((size, size))).ok()
+}
+
+/// A click opens the page and a right-click the menu. False if there can't be an icon.
+pub fn show_tray(menu: Menu) -> bool {
+    let tray = TrayIconBuilder::new().with_menu(Box::new(menu)).with_menu_on_left_click(false).with_tooltip(ABOUT_TRAY);
+    let Ok(tray) = icon().into_iter().fold(tray, TrayIconBuilder::with_icon).build() else { return false };
+    let _ = unsafe { SetWindowSubclass(HWND(tray.window_handle() as _), Some(after_tray), 1, 0) };
+    TRAY.set(Some(tray));
+    // At sign-in the taskbar can be too busy to take it. Looked at once.
+    unsafe { SetTimer(None, 0, 20_000, None) };
+    true
+}
+
+/// The icon itself comes back by itself, but in the size it had.
+unsafe extern "system" fn after_tray(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
+    let answer = unsafe { DefSubclassProc(window, message, wparam, lparam) };
+    if message == taskbar_is_new() {
+        TRAY.with_borrow(|tray| tray.as_ref().zip(icon()).map(|(tray, icon)| tray.set_icon(Some(icon))));
+    }
+    answer
+}
+
+fn look_after_tray() {
+    // Changing anything about an icon that isn't there fails.
+    let missing = TRAY.with_borrow(|tray| {
+        tray.as_ref().filter(|tray| tray.set_tooltip(Some(ABOUT_TRAY)).is_err()).map(|tray| tray.window_handle())
+    });
+    if let Some(window) = missing {
+        unsafe { SendMessageW(HWND(window as _), taskbar_is_new(), None, None) };
+    }
+}
+
+pub fn hide_tray() {
+    TRAY.set(None);
 }
 
 // ------------------------------------------------------------------------- updates
@@ -273,5 +339,50 @@ pub fn when_network_changes(moved: impl Fn() + Send + Sync + 'static) {
     if MOVED.set(Box::new(moved)).is_ok() {
         let mut handle = HANDLE::default();
         let _ = unsafe { NotifyUnicastIpAddressChange(AF_INET, Some(changed), None, 0, &mut handle) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phones_find_this_computer_by_name() {
+        assert_eq!(as_address("LAPTOP-OF-SOMEBODY-ELSE"), Some("laptop-of-somebody-else.local".into()), "longer than 15");
+        for other in ["Büro-PC", "मेरा", "", "this computer"] {
+            assert_eq!(as_address(other), None);
+        }
+        let (whole, cut) = (name().to_uppercase(), std::env::var("COMPUTERNAME").unwrap());
+        assert!(whole.starts_with(&cut.to_uppercase()) && (cut.len() >= 15 || whole.len() == cut.len()), "{whole} {cut}");
+    }
+
+    /// Puts an empty icon next to the clock for a moment: cargo test -- --ignored icon
+    #[test]
+    #[ignore]
+    fn the_icon_comes_back() {
+        assert!(show_tray(Menu::new()));
+        let window = TRAY.with_borrow(|tray| HWND(tray.as_ref().unwrap().window_handle() as _));
+        let is_there = || TRAY.with_borrow(|tray| tray.as_ref().unwrap().set_tooltip(Some(ABOUT_TRAY)).is_ok());
+        let lose = || {
+            // As if the taskbar had forgotten it. The first icon of a program is number 1 for tray-icon.
+            let number = (0..5).find(|number| {
+                let icon = NOTIFYICONDATAW {
+                    cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                    hWnd: window,
+                    uID: *number,
+                    ..Default::default()
+                };
+                unsafe { Shell_NotifyIconW(NIM_DELETE, &icon) }.as_bool()
+            });
+            assert!(number.is_some() && !is_there());
+        };
+        assert!(is_there());
+        lose();
+        unsafe { SendMessageW(window, taskbar_is_new(), None, None) };
+        assert!(is_there(), "after Explorer started again");
+        lose();
+        look_after_tray();
+        assert!(is_there(), "after it was too busy at sign-in");
+        hide_tray();
     }
 }
