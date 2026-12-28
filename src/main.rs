@@ -74,7 +74,8 @@ fn main() {
     if let Some(before) = after("--after").and_then(|process| process.parse().ok()) {
         host::wait_for_end(before);
     }
-    let page = format!("http://localhost:{port}");
+    // Not "localhost": another program can sit on ::1, which browsers try first for that name.
+    let page = format!("http://127.0.0.1:{port}");
     let data = after("--data").map(PathBuf::from).unwrap_or_else(host::data);
     // A copy for tests stays out of the person's menus and keys, and shows no icon and no messages.
     let for_real = after("--data").is_none();

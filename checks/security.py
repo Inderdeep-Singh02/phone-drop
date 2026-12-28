@@ -60,6 +60,6 @@ try:
     for _ in range(8): slow.sendall(b"x"); time.sleep(8.2)
     check("a minute later the unfinished ones are gone",not any(map(is_open,many)) and not is_open(idle),sum(map(is_open,many)))
     slow.sendall(b"x"); slow.settimeout(10); answer=slow.recv(200); check(f"a slow upload of {time.time()-start:.0f} s gets through",b" 200 " in answer,answer)
-    r=a.req("GET","/code.svg"); check("other websites can't show the code",r[2]["Cross-Origin-Resource-Policy"]=="same-origin")
+    r=a.req("GET","/code.svg"); check("other websites can't show the code",r[2]["Cross-Origin-Resource-Policy"]=="same-origin"); check("both names of the page work",a.req("GET","/api/state",host="127.0.0.1")[0]==200 and a.req("GET","/api/state",host="localhost")[0]==200)
 finally: a.stop()
 c.done("security")
