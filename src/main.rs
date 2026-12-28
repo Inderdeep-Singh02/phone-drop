@@ -139,7 +139,7 @@ fn main() {
     };
 
     // If it starts by itself, keep that working after the program was moved to another folder.
-    if autostart::is_on() {
+    if for_real && autostart::is_on() {
         let _ = autostart::set(true);
     }
 
