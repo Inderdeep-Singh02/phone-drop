@@ -2,14 +2,17 @@
 //! person's own network. It lives next to the clock, and its page opens in the browser.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod arrivals;
 mod autostart;
 mod awake;
 mod clipboard;
 mod fetch;
 mod firewall;
+mod folder;
 mod here;
 mod host;
 mod inbox;
+mod incoming;
 mod journal;
 mod multipart;
 mod networks;
@@ -35,7 +38,7 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 use ports::Ports;
 
 /// The ones that are followed by a value.
-const WITH_VALUE: [&str; 6] = ["--port", "--data", "--save-to", "--pretend-network", "--menus", "--after"];
+const WITH_VALUE: [&str; 7] = ["--port", "--data", "--save-to", "--pretend-network", "--menus", "--messages", "--after"];
 
 /// Everything that isn't an option is a file for the phone. Explorer's "Send to" gives them that way,
 /// and so does dropping files on the program's icon.
@@ -119,6 +122,13 @@ fn main() {
             std::thread::spawn(move || notice::say("Your phone can't reach this laptop", "Click here to see why.", &page, &data));
         })
     };
+    let tell_arrived: Option<arrivals::Tell> = if for_real {
+        let (ports, data) = (ports.clone(), data.clone());
+        Some(Box::new(move |message| notice::arrived(message, &ports.page(), &data)))
+    } else {
+        after("--messages").cloned().map(arrivals::write_to)
+    };
+    let notice_data = data.clone();
     let options = server::Options {
         port,
         data,
@@ -129,10 +139,10 @@ fn main() {
         keys: if for_real { host::take_keys() } else { None },
         tell: for_real.then_some(tell),
         warn: for_real.then_some(warn),
+        tell_arrived,
         arguments: arguments_after_update(&arguments),
     };
     let keys = options.keys;
-    let folder = options.folder.clone();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("no runtime");
     let app = match runtime.block_on(server::App::start(options)) {
         Ok(app) => app,
@@ -145,7 +155,14 @@ fn main() {
             std::process::exit(1);
         }
     };
-    std::thread::spawn(move || runtime.block_on(app.serve()));
+    let served = app.clone();
+    std::thread::spawn(move || runtime.block_on(served.serve()));
+    if hidden
+        && for_real
+        && let Some(trouble) = app.inbox.folder.trouble()
+    {
+        notice::say("Files from your phone can't be saved", &format!("{trouble}. Click here to choose another folder."), &ports.page(), &notice_data);
+    }
     if sends {
         let send = send.clone();
         std::thread::spawn(move || send(&files));
@@ -162,7 +179,7 @@ fn main() {
 
     let open_item = MenuItem::new("Open Phone Drop", true, None);
     let copied_item = MenuItem::new(format!("Send what I copied{}", keys.map(|keys| format!("\t{keys}")).unwrap_or_default()), true, None);
-    let folder_item = MenuItem::new("Open Downloads", true, None);
+    let folder_item = MenuItem::new("Open received files", true, None);
     let quit_item = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
     let _ = menu.append_items(&[&open_item, &copied_item, &folder_item, &PredefinedMenuItem::separator(), &quit_item]);
@@ -173,10 +190,14 @@ fn main() {
     {
         let open_page = open_page.clone();
         let ids = [open_item.id(), folder_item.id(), quit_item.id(), copied_item.id()].map(Clone::clone);
-        let send_copied = send_copied.clone();
+        let (send_copied, app) = (send_copied.clone(), app.clone());
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| match ids.iter().position(|id| *id == event.id) {
             Some(0) => open_page(),
-            Some(1) => host::open(&folder.to_string_lossy()),
+            Some(1) => {
+                if app.open_folder().is_err() {
+                    open_page(); // it says why
+                }
+            }
             Some(2) => host::quit(),
             Some(3) => send_copied(),
             _ => {}
@@ -195,6 +216,7 @@ fn main() {
     }
     host::run_until_quit(send_copied);
     host::hide_tray();
+    app.inbox.settle();
     std::process::exit(0);
 }
 

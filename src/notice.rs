@@ -1,14 +1,19 @@
-//! The small message in the corner: something was sent without the page, or there is a newer version.
+//! The small message in the corner: something arrived or was sent without the page, or there is a newer
+//! version.
 
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use windows::Data::Xml::Dom::XmlDocument;
+use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 use windows::Win32::System::Registry::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
+use crate::arrivals::{Click, Message};
+use crate::host;
 use crate::send::Told;
 
 const ICON: &[u8] = include_bytes!("../assets/icon_256.png");
@@ -45,12 +50,21 @@ pub fn while_busy<T>(what: &str, page: &str, data: &Path, work: impl FnOnce() ->
 }
 
 pub fn say(title: &str, text: &str, page: &str, data: &Path) {
-    if let Err(error) = try_to(title, text, page, data) {
+    log_trouble(try_to(title, text, &Click::Page, "sent", page, data));
+}
+
+pub fn arrived(message: &Message, page: &str, data: &Path) {
+    log_trouble(try_to(&message.title, &message.text, &message.click, "arrived", page, data));
+}
+
+fn log_trouble(shown: Result<()>) {
+    if let Err(error) = shown {
         crate::journal::log(format!("could not show a message: {error}"));
     }
 }
 
-fn try_to(title: &str, text: &str, page: &str, data: &Path) -> Result<()> {
+/// The next one of the same kind takes its place.
+fn try_to(title: &str, text: &str, click: &Click, kind: &str, page: &str, data: &Path) -> Result<()> {
     let icon = data.join("icon.png");
     // Again after an update that comes with a new one.
     if std::fs::read(&icon).ok().as_deref() != Some(ICON) {
@@ -63,14 +77,38 @@ fn try_to(title: &str, text: &str, page: &str, data: &Path) -> Result<()> {
         unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, ABOUT, name, REG_SZ.0, Some(value.as_ptr() as _), size).ok()? };
     }
     let clean = |text: &str| crate::server::escaped(&text.replace(|letter: char| letter.is_control() && letter != '\n', " "));
+    let button = match click {
+        // Windows doesn't take messages of any length.
+        Click::PageOr(link) if link.len() < 2000 => {
+            format!("<actions><action content=\"Open\" activationType=\"protocol\" arguments=\"{}\"/></actions>", clean(link))
+        }
+        _ => String::new(),
+    };
+    // Windows opens the page by itself. Files are shown by us.
+    let click_opens = if let Click::Show(_) = click { String::new() } else { format!(" activationType=\"protocol\" launch=\"{page}\"") };
     let message = XmlDocument::new()?;
     message.LoadXml(&HSTRING::from(format!(
-        "<toast activationType=\"protocol\" launch=\"{page}\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text>\
-         </binding></visual><audio silent=\"true\"/></toast>",
+        "<toast{click_opens}><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text>\
+         </binding></visual>{button}<audio silent=\"true\"/></toast>",
         clean(title),
         clean(text)
     )))?;
     let message = ToastNotification::CreateToastNotification(&message)?;
-    message.SetTag(&HSTRING::from("sent"))?; // the next one takes its place
+    message.SetTag(&HSTRING::from(kind))?;
+    if let Click::Show(files) = click {
+        let files = files.clone();
+        message.Activated(&TypedEventHandler::new(move |_, _| {
+            let files = files.clone();
+            std::thread::spawn(move || {
+                host::prepare_thread();
+                log_trouble(host::show_in_folder(&files));
+            });
+            Ok(())
+        }))?;
+        message.SetExpiresOnReboot(true)?;
+        // It only listens for the click while we have it.
+        static LAST: Mutex<Option<ToastNotification>> = Mutex::new(None);
+        *LAST.lock().unwrap() = Some(message.clone());
+    }
     ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(unsafe { ID.to_string() }.unwrap_or_default()))?.Show(&message)
 }

@@ -1,0 +1,8 @@
+- **A message when something arrives:** click it to see the files. You can turn it off in **Settings**.
+- **Photos keep their date, place and camera** when they become JPGs.
+- **Choose the folder** for files from your phone in **Settings**.
+- **Large videos are ready almost as soon as they are sent,** and the page shows how far they are.
+- **Text files stay files,** and their text is copied too.
+- **If something can't be saved, your phone tells you why.**
+- **A tidier list:** clear it with one click, and open links, pictures and documents from it.
+- **Safer names** for files that Windows would act on by itself.

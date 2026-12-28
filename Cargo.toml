@@ -16,7 +16,6 @@ crc32fast = "1"
 ed25519-compact = { version = "2.6.1", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 memchr = "2"
-memmap2 = "0.9"
 percent-encoding = "2"
 qrcodegen = "1.8.0"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -24,7 +23,8 @@ serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 tokio = { version = "1.55.0", features = ["rt", "net", "sync", "time", "macros", "fs", "io-util"] }
 tray-icon = "0.28.0"
 windows = { version = "0.101.0", features = [
-    "Data_Xml_Dom", "Foundation", "Graphics_Imaging", "Storage", "Storage_FileProperties", "Storage_Streams", "Win32_Foundation",
+    "Data_Xml_Dom", "Foundation", "Foundation_Collections", "Graphics_Imaging", "Storage", "Storage_FileProperties", "Storage_Streams", "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WindowsFirewall",
     "Win32_Networking_NetworkListManager", "Win32_Networking_WinHttp", "Win32_Networking_WinSock", "Win32_Security",
     "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange",

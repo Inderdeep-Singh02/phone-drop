@@ -43,7 +43,7 @@
   .item + .item { border-top: 1px solid var(--line); }
   .item .what { flex: 1 1 240px; min-width: 0; }
   .item .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .item .row { flex: none; }
+  .item .row { flex: none; max-width: 100%; } @media (max-width: 400px) { .item .row { gap: 5px; } }
   .sign { flex: none; width: 48px; height: 48px; border-radius: 6px; border: 1px solid var(--line); overflow: hidden; display: grid; place-items: center; font-size: 11px; font-weight: 600; color: var(--soft); }
   .sign img { width: 100%; height: 100%; object-fit: cover; display: block; }
   #list { padding: 4px 16px; }
@@ -53,6 +53,11 @@
   .line { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
   .line .grow { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   @media (max-width: 520px) { .line:has(.soft) { flex-wrap: wrap; } .line:has(.soft) .grow { flex: 1 1 100%; } .line .soft { margin-right: auto; } }
+  #goes-to { white-space: normal; }
+  #folder { max-width: 11em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  a.button { font-size: 14px; color: var(--ink); text-decoration: none; border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; } a.button:hover { border-color: var(--accent); }
+  .coming { padding: 10px 0; border-bottom: 1px solid var(--line); } progress { display: block; width: 100%; height: 6px; margin-top: 6px; accent-color: var(--accent); }
+  #unsaved > div { padding: 10px 0; border-bottom: 1px solid var(--line); }
   #trouble { color: #b3261e; } @media (prefers-color-scheme: dark) { #trouble { color: #ffb4ab; } }
   summary { cursor: pointer; }
   label { cursor: pointer; }
@@ -74,7 +79,9 @@
   <section class="card" id="settings" aria-label="Settings" hidden>
     <p><label><input type="checkbox" id="start"> Start with Windows</label><br>
       <label><input type="checkbox" id="menus"> Show in the Start menu and under Send to</label><br>
+      <label><input type="checkbox" id="messages"> Show a message when something arrives</label><br>
       <label><input type="checkbox" id="updates"> Look for new versions</label></p>
+    <div class="line"><span class="grow" id="goes-to"></span><button id="usual" hidden>Use Downloads</button><button id="choose">Change</button></div>
     <div id="networks"></div>
     <div id="phones"></div>
     <div class="line"><span class="grow">Link another phone</span><button id="show-code">Show code</button></div>
@@ -107,8 +114,9 @@
   </section>
 
   <section>
-    <h2>From phone</h2>
-    <div class="card" id="list"><div id="items"></div><button id="more" hidden></button></div>
+    <div class="row" style="min-height:32px;margin-bottom:10px"><h2 class="grow" style="margin-bottom:0">From phone</h2><button id="clear" hidden>Clear list</button></div>
+    <div class="card" id="list"><div id="unsaved" role="alert"></div><div id="coming"></div><div id="items"></div>
+      <p class="soft" id="older" hidden>Older ones are no longer listed. Their files are still there.</p><button id="more" hidden></button></div>
   </section>
 </main>
 <script>
@@ -118,7 +126,7 @@ const clock = at => new Date(at * 1000).toLocaleTimeString([], { hour: 'numeric'
 const day = at => new Date(at * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e9).toFixed(1) + ' GB';
 let shown = {}, wantCode = false, busy = false, shut = null, codeFor = null, phones = null, off = false, all = false, version = null, restarting = 0, pointed = false, limit = Infinity;
-const NEWEST = 5, opened = new Set();
+const NEWEST = 5, MOST = 500, opened = new Set();
 
 function trouble(text) { $('trouble').textContent = text || ''; $('trouble').hidden = !text; }
 
@@ -155,7 +163,8 @@ function received(item) {
   const about = el('div', { className: 'soft', textContent: day(item.at) + (item.missing ? ' · moved or deleted' : text ? '' : ' · ' + size(item.size)) });
   let sign = '';
   if (text) {
-    const words = el('pre', { textContent: item.text, className: opened.has(item.id) ? '' : 'short' });
+    const words = el('pre', { textContent: item.text + (item.cut ? '…' : ''), className: opened.has(item.id) ? '' : 'short' });
+    if (item.cut) about.textContent += ' · This is only the start. Copy takes all of it.';
     what.append(words, about);
     if (item.text.length > 200 || item.text.split('\n').length > 3) row.append(button(opened.has(item.id) ? 'Less' : 'More', b => {
       const open = !words.classList.toggle('short');
@@ -169,11 +178,25 @@ function received(item) {
       ? el('a', { className: 'sign', href: '/file/' + item.id, target: '_blank', title: 'See it in full' }, el('img', { src: '/file/' + item.id, alt: item.name, loading: 'lazy' }))
       : el('span', { className: 'sign', textContent: (/\.([^.]{1,4})$/.exec(item.name)?.[1] || 'file').toUpperCase(), ariaHidden: 'true' });
   }
+  if (item.opens) row.append(text ? el('a', { className: 'button', href: item.text, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open', ariaLabel: 'Open: ' + label.about })
+    : button('Open', b => flash(b, 'open/' + item.id, 'Opened'), label));
   if (!text && !item.missing) row.append(button('Show in folder', b => flash(b, 'show/' + item.id, 'Opened'), label));
   if (!item.missing) row.append(button('Copy', b => flash(b, 'copy/' + item.id, 'Copied'), label));
   row.append(text ? button('Delete', () => confirm('Delete this text? It cannot be undone.') && act('remove/' + item.id), label)
     : button('Remove', () => act('remove/' + item.id), { title: 'Takes it off this list. The file stays where it is.', ...label }));
   return el('article', { className: 'item' }, sign, what, row);
+}
+
+const coming = c => el('div', { className: 'coming' }, c.size ? `Receiving… ${Math.floor(100 * c.here / c.size)}% of ${size(c.size)}` : `Receiving… ${size(c.here)}`,
+  el('progress', { ariaLabel: 'Receiving', ...(c.size ? { max: c.size, value: c.here } : {}) }));
+const unsaved = why => why ? [el('div', { className: 'row' }, el('span', { className: 'grow', textContent: why + '. That\'s why files from your phone can\'t be saved.' }), button('Choose another folder', choose))] : [];
+async function choose(b) {
+  const old = b.textContent;
+  b.disabled = true;
+  b.textContent = 'Choosing…';
+  await act('choose-folder');
+  b.disabled = false;
+  b.textContent = old;
 }
 
 // `names` are those of the phones, if there are several.
@@ -272,7 +295,7 @@ function news({ newer, busy, now }) {
 
 async function refresh() {
   let now;
-  try { now = await (await fetch('/api/state')).json(); }
+  try { now = await (await fetch('/api/state' + (all ? '' : '?few'))).json(); }
   catch { if (Date.now() < restarting) return; off = true; return trouble('Phone Drop is not running.'); }
   if (off) { off = false; trouble(''); }
   if (version && version !== now.update.version) { updated(now.update.version); return location.reload(); }
@@ -315,10 +338,19 @@ async function refresh() {
   draw('faster', { keys: now.keys, menus: now.inMenus }, faster);
   $('faster').hidden = now.waiting.length > 0;
   draw('waiting', { items: now.waiting, names }, ({ items, names }) => items.map(item => waits(item, names)));
-  draw('items', all ? now.items : now.items.slice(0, NEWEST), list => list.length ? list.map(received)
+  draw('unsaved', now.folder.trouble, unsaved);
+  draw('coming', now.coming, list => list.map(coming));
+  draw('items', now.items, list => list.length ? list.map(received)
     : [el('p', { className: 'soft', textContent: 'Nothing yet. What you send from your phone shows up here.' })]);
-  $('more').hidden = now.items.length <= NEWEST;
-  $('more').textContent = all ? 'Show only the newest' : `Show all ${now.items.length}`;
+  $('more').hidden = now.count <= NEWEST;
+  $('more').textContent = all ? 'Show only the newest' : `Show all ${now.count}`;
+  $('older').hidden = !all || now.count < MOST;
+  $('clear').hidden = !now.count;
+  $('folder').textContent = $('folder').title = 'Open ' + now.folder.name;
+  draw('goes-to', now.folder.name, name => ['Files from your phone go to ', el('b', { textContent: name })]);
+  $('goes-to').title = now.folder.path;
+  $('usual').hidden = now.folder.usual;
+  $('messages').checked = now.messages;
   $('start').checked = now.startsByItself;
   $('menus').checked = now.inMenus;
 }
@@ -459,6 +491,10 @@ function settings(open) { $('settings').hidden = !open; $('open-settings').ariaE
 $('open-settings').onclick = () => settings($('settings').hidden);
 $('menus').onchange = e => act('in-menus/' + (e.target.checked ? 'on' : 'off'));
 $('updates').onchange = e => act('updates/' + (e.target.checked ? 'on' : 'off'));
+$('messages').onchange = e => act('messages/' + (e.target.checked ? 'on' : 'off'));
+$('choose').onclick = e => choose(e.currentTarget);
+$('usual').onclick = () => act('usual-folder');
+$('clear').onclick = () => confirm('Clear this list? Your files stay where they are, but texts on it are gone.') && act('clear');
 $('look').onclick = async () => {
   const look = $('look'), old = look.textContent;
   look.disabled = true;

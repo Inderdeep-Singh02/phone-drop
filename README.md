@@ -34,9 +34,12 @@ If a friend gave you the Shortcut, just run it: it scans the code itself.
 ## Phone to laptop
 
 - **Something you copied:** run **Phone Drop**, then paste on the laptop.
-- **Photos and files:** select them and choose **Share > Phone Drop**. They land in Downloads.
+- **Photos and files:** select them and choose **Share > Phone Drop**. They land in Downloads, or in a folder you choose in
+  **Settings**, up to 5 GB each. HEIC photos become JPGs and keep their date and place.
 - **A screenshot:** run **Phone Drop** within two minutes of taking it. On newer iPhones, save it first with the
   checkmark. Run it again to send what you copied instead.
+
+A message on the laptop tells you when something has arrived. Click it to see the files.
 
 To run it quickly, add it to the Home Screen, the Control Center, or **Settings > Accessibility > Touch > Back Tap**.
 

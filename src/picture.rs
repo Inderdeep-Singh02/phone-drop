@@ -4,11 +4,14 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use windows::Foundation::{AsyncStatus, IAsyncAction, IAsyncOperation};
+use windows::Foundation::Collections::IIterable;
+use windows::Foundation::{AsyncStatus, IAsyncAction, IAsyncOperation, PropertyType, PropertyValue};
 use windows::Graphics::Imaging::*;
 use windows::Storage::{FileAccessMode, StorageFile};
 use windows::Win32::Foundation::E_ABORT;
-use windows::core::{Error, GUID, HSTRING, Result, RuntimeType};
+use windows::core::{Error, GUID, HSTRING, Result, RuntimeType, h};
+
+use crate::journal::log;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -73,17 +76,33 @@ fn decoder(path: &Path) -> Result<BitmapDecoder> {
     finish(BitmapDecoder::CreateAsync(&finish(file(path)?.OpenAsync(FileAccessMode::Read)?)?)?)
 }
 
-/// An iPhone photo as a JPG that opens anywhere: upright, and in standard instead of wide colour.
+/// What to keep of what the camera wrote into a photo.
+#[derive(Clone, Copy, PartialEq)]
+enum Details {
+    All,
+    /// All but what the camera's maker writes for itself, which can be too long for a JPG.
+    Main,
+    None,
+}
+
+/// An iPhone photo as a JPG that opens anywhere: upright, and in standard instead of wide colour. When,
+/// where and with what it was taken stays in it.
 pub fn heic_to_jpg(from: &Path, to: &Path) -> Result<()> {
-    convert(from, to, BitmapEncoder::JpegEncoderId()?)
+    let with = |details| convert(from, to, BitmapEncoder::JpegEncoderId()?, details);
+    with(Details::All).or_else(|_| with(Details::Main)).or_else(|error| {
+        // Better a photo without its date than none.
+        log(format!("could not keep a photo's date and place: {error}"));
+        with(Details::None)
+    })
 }
 
 pub fn bmp_to_png(from: &Path, to: &Path) -> Result<()> {
-    convert(from, to, BitmapEncoder::PngEncoderId()?)
+    convert(from, to, BitmapEncoder::PngEncoderId()?, Details::None)
 }
 
-fn convert(from: &Path, to: &Path, kind: GUID) -> Result<()> {
-    let bitmap = finish(decoder(from)?.GetSoftwareBitmapTransformedAsync(
+fn convert(from: &Path, to: &Path, kind: GUID, details: Details) -> Result<()> {
+    let decoder = decoder(from)?;
+    let bitmap = finish(decoder.GetSoftwareBitmapTransformedAsync(
         BitmapPixelFormat::Bgra8,
         BitmapAlphaMode::Ignore,
         &BitmapTransform::new()?,
@@ -94,8 +113,37 @@ fn convert(from: &Path, to: &Path, kind: GUID) -> Result<()> {
     let stream = finish(file(to)?.OpenAsync(FileAccessMode::ReadWrite)?)?;
     let encoder = finish(BitmapEncoder::CreateAsync(kind, &stream)?)?;
     encoder.SetSoftwareBitmap(&bitmap)?;
+    if details != Details::None {
+        copy_details(&decoder, &encoder, &bitmap, details == Details::All)?;
+    }
     finish_action(encoder.FlushAsync()?)?;
     stream.Close()
+}
+
+/// The block that cameras write. What it says about the picture itself has to fit the new one, which is
+/// already turned the right way up: left as it was, it would be turned twice.
+fn copy_details(from: &BitmapDecoder, to: &BitmapEncoder, bitmap: &SoftwareBitmap, with_notes: bool) -> Result<()> {
+    let wanted: IIterable<HSTRING> = vec![HSTRING::from("/ifd")].into();
+    let found = finish(from.BitmapProperties()?.GetPropertiesAsync(&wanted)?)?;
+    if !found.HasKey(h!("/ifd"))? {
+        return Ok(());
+    }
+    let details = BitmapPropertySet::new()?;
+    details.Insert(h!("/app1/ifd"), &found.Lookup(h!("/ifd"))?)?;
+    finish_action(to.BitmapProperties()?.SetPropertiesAsync(&details)?)?;
+
+    let (width, height) = (bitmap.PixelWidth()? as u32, bitmap.PixelHeight()? as u32);
+    let changed = BitmapPropertySet::new()?;
+    let upright = BitmapTypedValue::Create(&PropertyValue::CreateUInt16(1)?, PropertyType::UInt16)?;
+    changed.Insert(h!("/app1/ifd/{ushort=274}"), &upright)?;
+    for (name, size) in [(h!("/app1/ifd/exif/{ushort=40962}"), width), (h!("/app1/ifd/exif/{ushort=40963}"), height)] {
+        changed.Insert(name, &BitmapTypedValue::Create(&PropertyValue::CreateUInt32(size)?, PropertyType::UInt32)?)?;
+    }
+    if !with_notes {
+        let nothing = BitmapTypedValue::Create(&PropertyValue::CreateUInt8Array(&[0])?, PropertyType::UInt8Array)?;
+        changed.Insert(h!("/app1/ifd/exif/{ushort=37500}"), &nothing)?;
+    }
+    finish_action(to.BitmapProperties()?.SetPropertiesAsync(&changed)?)
 }
 
 /// The picture as the clipboard wants it: 24 bits a pixel, bottom row first, on white.
@@ -122,7 +170,7 @@ pub fn as_dib(path: &Path) -> Result<Vec<u8>> {
     dib.extend([0; 16]);
     for line in pixels.chunks_exact(width * 4).rev() {
         let start = dib.len();
-        for pixel in line.chunks_exact(4) {
+        for pixel in line.as_chunks::<4>().0 {
             let alpha = pixel[3] as u32;
             dib.extend(pixel[..3].iter().map(|&color| ((color as u32 * alpha + 255 * (255 - alpha) + 127) / 255) as u8));
         }

@@ -30,7 +30,7 @@
 </style>
 </head>
 <body>
-<main>
+<main data-place="{{place}}">
   <h1>{{name}}</h1>
   <div class="card" id="report" hidden>
     <span id="news" role="status"></span><span id="percent" aria-hidden="true"></span>
@@ -187,7 +187,7 @@ const sendFiles = files => busy(async () => {
     gone = answer === null && !await fetch('box').catch(() => null);
   }
   const names = failed.slice(0, 5).map(([file, why]) => file.name + why).join(', ') + (failed.length > 5 ? ` and ${failed.length - 5} more` : '');
-  say(!many ? last : !failed.length ? `${files.length} files are in Downloads.`
+  say(!many ? last : !failed.length ? `${files.length} files are in ${document.querySelector('main').dataset.place}.`
     : `${files.length - failed.length} of ${files.length} sent. Not sent: ${names}.${gone ? ' ' + lost : ''}`);
   failures = failed.length > 0;
   rest = failed.map(([file]) => file).filter(file => file.size <= limit);
