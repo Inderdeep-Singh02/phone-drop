@@ -80,7 +80,7 @@ fn main() {
     // `port` stays the same whatever is in its way, so it also tells copies of this program apart. The page
     // may be on another one, and only the copy that runs knows which until it has started.
     let ports = Arc::new(Ports::new(&data, port));
-    // A copy for tests stays out of the person's menus and keys, and shows no messages.
+    // A copy for tests stays out of the person's menus and keys, and shows no icon and no messages.
     let for_real = after("--data").is_none();
 
     let (files, copied) = (files_in(&arguments), has("--copied"));
@@ -161,7 +161,7 @@ fn main() {
     let quit_item = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
     let _ = menu.append_items(&[&open_item, &copied_item, &folder_item, &PredefinedMenuItem::separator(), &quit_item]);
-    let has_icon = host::show_tray(menu);
+    let has_icon = !for_real || host::show_tray(menu);
 
     let open_page = move || host::open(&ports.page());
     only_one.when_opened_again(open_page.clone());
