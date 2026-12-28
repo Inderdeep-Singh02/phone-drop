@@ -2,23 +2,24 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 use tray_icon::{Icon, TrayIconBuilder};
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, GetLastError, HANDLE, LPARAM, WPARAM};
+use windows::Win32::Globalization::{NormalizationC, NormalizeString};
 use windows::Win32::NetworkManagement::IpHelper::{MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW, NotifyUnicastIpAddressChange};
 use windows::Win32::Networking::WinSock::AF_INET;
 use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{GUID, HSTRING, w};
+use windows::core::{Error, GUID, HSTRING, w};
 
 use crate::firewall;
 
@@ -173,14 +174,50 @@ pub fn open(what: &str) {
     unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(what), None, None, SW_SHOWNORMAL) };
 }
 
-/// Opens the folder with this file selected.
-pub fn show_in_folder(file: &Path) -> windows::core::Result<()> {
-    unsafe {
+/// Opens the folder with these files selected. They are all in the same one.
+pub fn show_in_folder(files: &[PathBuf]) -> windows::core::Result<()> {
+    let place = |path: &Path| {
         let mut place = std::ptr::null_mut();
-        SHParseDisplayName(&HSTRING::from(file.as_os_str()), None, &mut place, 0, None)?;
-        let shown = SHOpenFolderAndSelectItems(place, None, 0);
-        CoTaskMemFree(Some(place as _));
+        unsafe { SHParseDisplayName(&HSTRING::from(path.as_os_str()), None, &mut place, 0, None) }.map(|()| place)
+    };
+    let folder = place(files.first().and_then(|file| file.parent()).ok_or_else(Error::empty)?)?;
+    // Those that are still there.
+    let files: Vec<_> = files.iter().filter_map(|file| place(file).ok()).collect();
+    unsafe {
+        let inside: Vec<_> = files.iter().map(|file| ILFindLastID(*file).cast_const()).collect();
+        let shown = SHOpenFolderAndSelectItems(folder, Some(&inside), 0);
+        files.into_iter().chain([folder]).for_each(|place| CoTaskMemFree(Some(place as _)));
         shown
+    }
+}
+
+/// Windows' own window to choose a folder. None if the person changed their mind.
+pub fn pick_folder(now: &Path) -> Result<Option<PathBuf>, String> {
+    static OPEN: Mutex<()> = Mutex::new(());
+    let _only_one = OPEN.try_lock().map_err(|_| "The window to choose a folder is already open.")?;
+    prepare_thread();
+    let ask = || unsafe {
+        let window: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        window.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)?;
+        window.SetTitle(w!("Where should files from your phone go?"))?;
+        if let Ok(place) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(now.as_os_str()), None) {
+            window.SetFolder(&place)?;
+        }
+        // The browser is in front, so without an owner that stays on top it would open behind it.
+        let style = (WS_EX_TOPMOST | WS_EX_TOOLWINDOW, WS_POPUP);
+        let owner = CreateWindowExW(style.0, w!("STATIC"), None, style.1, 0, 0, 0, 0, None, None, None, None)?;
+        let _ = SetForegroundWindow(owner);
+        let chosen = window.Show(Some(owner)).and_then(|()| window.GetResult());
+        let _ = DestroyWindow(owner);
+        let path = chosen?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let text = path.to_string();
+        CoTaskMemFree(Some(path.0 as _));
+        windows::core::Result::Ok(PathBuf::from(text.unwrap_or_default()))
+    };
+    match ask() {
+        Ok(path) => Ok(Some(path)),
+        Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => Ok(None),
+        Err(error) => Err(error.message()),
     }
 }
 
@@ -227,6 +264,15 @@ pub fn random_id() -> std::io::Result<String> {
     let mut bytes = [0u8; 8];
     fill_random(&mut bytes)?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Macs and iPhones may write "é" as an e and an accent, which looks wrong in some programs here.
+pub fn composed(text: &str) -> String {
+    let letters: Vec<u16> = text.encode_utf16().collect();
+    // Never longer than this, and 0 if there is something in it that isn't text.
+    let mut new = vec![0; letters.len() * 3];
+    let length = if letters.is_empty() { 0 } else { unsafe { NormalizeString(NormalizationC, &letters, Some(&mut new)) } };
+    if length > 0 { String::from_utf16_lossy(&new[..length as usize]) } else { text.into() }
 }
 
 /// Seconds since 1970.

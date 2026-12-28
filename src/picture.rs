@@ -4,11 +4,14 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use windows::Foundation::{AsyncStatus, IAsyncAction, IAsyncOperation};
+use windows::Foundation::Collections::IIterable;
+use windows::Foundation::{AsyncStatus, IAsyncAction, IAsyncOperation, PropertyType, PropertyValue};
 use windows::Graphics::Imaging::*;
 use windows::Storage::{FileAccessMode, StorageFile};
 use windows::Win32::Foundation::E_ABORT;
-use windows::core::{Error, GUID, HSTRING, Result, RuntimeType};
+use windows::core::{Error, GUID, HSTRING, Result, RuntimeType, h};
+
+use crate::journal::log;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -73,17 +76,24 @@ fn decoder(path: &Path) -> Result<BitmapDecoder> {
     finish(BitmapDecoder::CreateAsync(&finish(file(path)?.OpenAsync(FileAccessMode::Read)?)?)?)
 }
 
-/// An iPhone photo as a JPG that opens anywhere: upright, and in standard instead of wide colour.
+/// An iPhone photo as a JPG that opens anywhere: upright, and in standard instead of wide colour. When,
+/// where and with what it was taken stays in it.
 pub fn heic_to_jpg(from: &Path, to: &Path) -> Result<()> {
-    convert(from, to, BitmapEncoder::JpegEncoderId()?)
+    let jpg = BitmapEncoder::JpegEncoderId()?;
+    convert(from, to, jpg, true).or_else(|error| {
+        // Better a photo without its date than none.
+        log(format!("could not keep a photo's date and place: {error}"));
+        convert(from, to, jpg, false)
+    })
 }
 
 pub fn bmp_to_png(from: &Path, to: &Path) -> Result<()> {
-    convert(from, to, BitmapEncoder::PngEncoderId()?)
+    convert(from, to, BitmapEncoder::PngEncoderId()?, false)
 }
 
-fn convert(from: &Path, to: &Path, kind: GUID) -> Result<()> {
-    let bitmap = finish(decoder(from)?.GetSoftwareBitmapTransformedAsync(
+fn convert(from: &Path, to: &Path, kind: GUID, with_details: bool) -> Result<()> {
+    let decoder = decoder(from)?;
+    let bitmap = finish(decoder.GetSoftwareBitmapTransformedAsync(
         BitmapPixelFormat::Bgra8,
         BitmapAlphaMode::Ignore,
         &BitmapTransform::new()?,
@@ -94,8 +104,34 @@ fn convert(from: &Path, to: &Path, kind: GUID) -> Result<()> {
     let stream = finish(file(to)?.OpenAsync(FileAccessMode::ReadWrite)?)?;
     let encoder = finish(BitmapEncoder::CreateAsync(kind, &stream)?)?;
     encoder.SetSoftwareBitmap(&bitmap)?;
+    if with_details {
+        copy_details(&decoder, &encoder, &bitmap)?;
+    }
     finish_action(encoder.FlushAsync()?)?;
     stream.Close()
+}
+
+/// The block that cameras write. What it says about the picture itself has to fit the new one, which is
+/// already turned the right way up: left as it was, it would be turned twice.
+fn copy_details(from: &BitmapDecoder, to: &BitmapEncoder, bitmap: &SoftwareBitmap) -> Result<()> {
+    let wanted: IIterable<HSTRING> = vec![HSTRING::from("/ifd")].into();
+    let found = finish(from.BitmapProperties()?.GetPropertiesAsync(&wanted)?)?;
+    if !found.HasKey(h!("/ifd"))? {
+        return Ok(());
+    }
+    let details = BitmapPropertySet::new()?;
+    details.Insert(h!("/app1/ifd"), &found.Lookup(h!("/ifd"))?)?;
+    finish_action(to.BitmapProperties()?.SetPropertiesAsync(&details)?)?;
+
+    let (width, height) = (bitmap.PixelWidth()? as u32, bitmap.PixelHeight()? as u32);
+    let changed = BitmapPropertySet::new()?;
+    let upright = BitmapTypedValue::Create(&PropertyValue::CreateUInt16(1)?, PropertyType::UInt16)?;
+    changed.Insert(h!("/app1/ifd/{ushort=274}"), &upright)?;
+    changed.Insert(h!("/app1/ifd/exif/{ushort=40961}"), &upright)?; // 1 is also the number for standard colour
+    for (name, size) in [(h!("/app1/ifd/exif/{ushort=40962}"), width), (h!("/app1/ifd/exif/{ushort=40963}"), height)] {
+        changed.Insert(name, &BitmapTypedValue::Create(&PropertyValue::CreateUInt32(size)?, PropertyType::UInt32)?)?;
+    }
+    finish_action(to.BitmapProperties()?.SetPropertiesAsync(&changed)?)
 }
 
 /// The picture as the clipboard wants it: 24 bits a pixel, bottom row first, on white.

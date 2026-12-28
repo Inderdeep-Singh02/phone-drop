@@ -16,7 +16,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, Bytes};
+use axum::body::{Body, BodyDataStream, Bytes};
 use axum::extract::connect_info::Connected;
 use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
@@ -35,20 +35,25 @@ use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::inbox::{Inbox, safe_name};
+use crate::arrivals::{Arrivals, OnItsWay, QUIET};
+use crate::folder::Folder;
+use crate::inbox::{Inbox, opens, safe_name};
+use crate::incoming::Incoming;
 use crate::journal::log;
 use crate::networks::{Approved, Network};
 use crate::outbox::{Outbox, Waiting};
 use crate::phones::{Phones, name_of};
 use crate::places::Places;
 use crate::update::{Tell, Updates};
-use crate::{autostart, firewall, here, host, picture};
+use crate::{arrivals, autostart, firewall, here, host, picture};
 
 const LARGEST: u64 = 5 << 30;
 /// Never fill the disk completely.
 const SPARE: u64 = 1 << 30;
 /// Seconds in which running the Shortcut means "send the screenshot I just took".
 const FRESH: i64 = 120;
+/// How many of the newest the page shows at first.
+const FEW: usize = 5;
 /// How long an upload may stand still.
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -78,6 +83,8 @@ pub struct Options {
     pub keys: Option<&'static str>,
     /// Shows that there is a newer version. Without it, nothing looks for one by itself.
     pub tell: Option<Tell>,
+    /// Shows what arrived.
+    pub tell_arrived: Option<arrivals::Tell>,
     /// What a newer version is started with.
     pub arguments: Vec<String>,
 }
@@ -98,13 +105,13 @@ struct Now {
 pub struct App {
     port: u16,
     data: PathBuf,
-    folder: PathBuf,
     pretend: Option<Ipv4Addr>,
     places: Places,
     keys: Option<&'static str>,
     updates: Updates,
     arguments: Vec<String>,
-    inbox: Inbox,
+    pub inbox: Inbox,
+    arrivals: Arrivals,
     outbox: Outbox,
     now: Mutex<Now>,
     sites: tokio::sync::Mutex<HashMap<(Ipv4Addr, String), Site>>,
@@ -118,7 +125,7 @@ type Job = Box<dyn FnOnce() + Send>;
 impl App {
     /// Err says why it can't start, for the person to read.
     pub async fn start(options: Options) -> Result<Arc<Self>, String> {
-        let Options { port, data, folder, use_clipboard, pretend, menus, keys, tell, arguments } = options;
+        let Options { port, data, folder, use_clipboard, pretend, menus, keys, tell, tell_arrived, arguments } = options;
         let place = data.display().to_string();
         let unusable = |error: std::io::Error| format!("Phone Drop can't save its settings in {place}.\n\n{error}");
         std::fs::create_dir_all(data.join("tmp")).map_err(unusable)?;
@@ -126,7 +133,8 @@ impl App {
         for left in std::fs::read_dir(data.join("tmp")).map_err(unusable)?.flatten() {
             let _ = std::fs::remove_file(left.path()); // uploads that were cut off
         }
-        let inbox = Inbox::open(&data, folder.clone(), use_clipboard).map_err(unusable)?;
+        let inbox = Inbox::open(&data, Folder::open(&data, folder), use_clipboard);
+        let arrivals = Arrivals::open(data.join("no-messages.txt"), tell_arrived);
         let outbox = Outbox::open(&data).map_err(unusable)?;
 
         let places = Places::open(menus, &data.join("menus.txt"));
@@ -148,13 +156,13 @@ impl App {
         let app = Arc::new(Self {
             port,
             data,
-            folder,
             pretend,
             places,
             keys,
             updates,
             arguments,
             inbox,
+            arrivals,
             outbox,
             now: Mutex::new(now),
             sites: Default::default(),
@@ -171,6 +179,10 @@ impl App {
 
     fn now(&self) -> MutexGuard<'_, Now> {
         self.now.lock().unwrap()
+    }
+
+    pub fn open_folder(&self) -> Result<(), String> {
+        self.inbox.folder.ready().map(|folder| host::open(&folder.to_string_lossy()))
     }
 
     async fn ask_windows<T: Send + 'static>(&self, job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
@@ -253,7 +265,8 @@ impl App {
     async fn update(&self) -> Result<(), String> {
         let done = async {
             let program = self.updates.get().await?;
-            if std::fs::read_dir(self.data.join("tmp")).is_ok_and(|mut coming| coming.next().is_some()) {
+            let on_the_disk = || std::fs::read_dir(self.data.join("tmp")).is_ok_and(|mut coming| coming.next().is_some());
+            if self.arrivals.is_anything_coming() || on_the_disk() {
                 return Err("Something is still coming in. Try again when it's there.".into());
             }
             let arguments = self.arguments.clone();
@@ -272,35 +285,113 @@ impl App {
 
     // ----------------------------------------------------------------------- uploads
 
-    /// Writes what is coming in to a file of its own, so that long videos don't fill the memory.
+    /// What the laptop's own page sends, for the phone, as a file of its own.
     async fn save_upload(&self, headers: &HeaderMap, body: Body) -> Result<Upload, String> {
-        let check = |size: u64| {
-            if size > LARGEST {
-                return Err("it is larger than 5 GB".to_string());
-            }
-            // Room for the upload and then for the copy that is kept.
-            let free = host::free_space(&self.data).min(host::free_space(&self.folder));
-            if free < 2 * size + SPARE { Err("the laptop does not have enough free space".into()) } else { Ok(()) }
-        };
-        let announced = headers.get(header::CONTENT_LENGTH).and_then(|size| size.to_str().ok()?.parse().ok());
-        check(announced.unwrap_or(0))?;
-
         let id = host::random_id().map_err(|error| error.to_string())?;
         let upload = Upload(self.data.join("tmp").join(id));
         let failed = |error: std::io::Error| format!("the laptop can't save it: {error}");
         let mut file = tokio::fs::File::create_new(&upload.0).await.map_err(failed)?;
-        let (mut stream, mut size, mut checked) = (body.into_data_stream(), 0u64, 0u64);
-        while let Some(part) = timeout(PATIENCE, stream.next()).await.map_err(|_| "the upload stopped")? {
-            let part = part.map_err(|_| "the upload was cut off")?;
-            size += part.len() as u64;
-            if announced.is_none() && size - checked > 64 << 20 {
-                check(size)?;
-                checked = size;
-            }
+        let mut coming = Pouring::start(headers, body, &self.data)?;
+        while let Some(part) = coming.next().await? {
             file.write_all(&part).await.map_err(failed)?;
         }
         file.flush().await.map_err(failed)?;
-        if size == 0 { Err("nothing was sent".into()) } else { Ok(upload) }
+        if coming.size == 0 { Err("nothing was sent".into()) } else { Ok(upload) }
+    }
+
+    /// What a phone sends. Large files go straight to the folder where they stay.
+    async fn take_in(&self, headers: &HeaderMap, body: Body, on_its_way: &OnItsWay<'_>) -> Result<Incoming, String> {
+        let kind = headers.get(header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok()).unwrap_or("");
+        let folder = &self.inbox.folder;
+        let mut coming = Pouring::start(headers, body, &folder.path()).inspect_err(|why| folder.has_trouble(why))?;
+        let mut incoming = Incoming::new(kind)?;
+        while let Some(part) = coming.next().await? {
+            on_its_way.more(part.len());
+            incoming.take(&part)?;
+            if incoming.is_heavy() {
+                let to = folder.ready()?;
+                let write = move || (incoming.write_out(&to), incoming);
+                let written = spawn_blocking(write).await.map_err(|error| error.to_string())?;
+                written.0.map_err(|error| folder.failed(&error))?;
+                incoming = written.1;
+            }
+        }
+        incoming.end()?;
+        if coming.size == 0 { Err("nothing was sent".into()) } else { Ok(incoming) }
+    }
+
+    /// Shows a message once the phone is done, and then nothing runs any more.
+    fn wait_for_end(self: Arc<Self>) {
+        tokio::spawn(async move {
+            loop {
+                sleep(QUIET).await;
+                let app = self.clone();
+                let finished = move || {
+                    app.inbox.settle();
+                    app.arrivals.finished()
+                };
+                if spawn_blocking(finished).await.unwrap_or(true) {
+                    break;
+                }
+            }
+        });
+    }
+}
+
+/// Room for this much, and never the last of it. If not, says so.
+fn check_room(size: u64, free: u64) -> Result<(), String> {
+    if size > LARGEST {
+        return Err("it is larger than 5 GB".into());
+    }
+    // A few words don't fill a disk.
+    let spare = if size < 1 << 20 { SPARE / 10 } else { SPARE };
+    if free < size + spare { Err("the laptop does not have enough free space".into()) } else { Ok(()) }
+}
+
+/// An upload, piece by piece.
+struct Pouring {
+    /// None once it ended.
+    body: Option<BodyDataStream>,
+    folder: PathBuf,
+    announced: bool,
+    size: u64,
+    checked: u64,
+}
+
+fn announced_size(headers: &HeaderMap) -> Option<u64> {
+    headers.get(header::CONTENT_LENGTH)?.to_str().ok()?.parse().ok()
+}
+
+impl Pouring {
+    fn start(headers: &HeaderMap, body: Body, folder: &Path) -> Result<Self, String> {
+        let size = announced_size(headers);
+        let new = Self { body: Some(body.into_data_stream()), folder: folder.into(), announced: size.is_some(), size: 0, checked: 0 };
+        check_room(size.unwrap_or(0), host::free_space(folder)).map(|()| new)
+    }
+
+    async fn next(&mut self) -> Result<Option<Bytes>, String> {
+        let Some(body) = &mut self.body else { return Ok(None) };
+        let Some(part) = timeout(PATIENCE, body.next()).await.map_err(|_| "the upload stopped")? else {
+            self.body = None;
+            return Ok(None);
+        };
+        let part = part.map_err(|_| "the upload was cut off")?;
+        self.size += part.len() as u64;
+        if !self.announced && self.size - self.checked > 64 << 20 {
+            check_room(self.size, host::free_space(&self.folder))?;
+            self.checked = self.size;
+        }
+        Ok(Some(part))
+    }
+}
+
+/// Phones and browsers may only read our answer once they have sent everything. If they can't, they say that
+/// the connection broke, and not why. So what is left of an upload that was refused is still taken, for nothing.
+impl Drop for Pouring {
+    fn drop(&mut self) {
+        if let Some(mut body) = self.body.take() {
+            tokio::spawn(async move { while let Ok(Some(Ok(_))) = timeout(PATIENCE, body.next()).await {} });
+        }
     }
 }
 
@@ -445,25 +536,34 @@ async fn shortcut() -> Answer {
 }
 
 /// What the phone sends. The answer is what it shows.
-async fn from_phone(State(app): Shared, headers: HeaderMap, body: Body) -> Answer {
+async fn from_phone(State(app): Shared, UrlPath(key): UrlPath<String>, headers: HeaderMap, body: Body) -> Answer {
     let refused = |why: String| refuse(StatusCode::BAD_REQUEST, format!("Not sent: {why}."));
-    let upload = app.save_upload(&headers, body).await.map_err(refused)?;
-    let kind = headers.get(header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok()).unwrap_or("").to_string();
-    let asked = app.clone();
-    let keep = move || {
-        let file = std::fs::File::open(&upload.0).map_err(|error| error.to_string())?;
-        // Nobody else writes to it: it is ours, and complete.
-        let body = unsafe { memmap2::Mmap::map(&file) }.map_err(|error| error.to_string())?;
-        app.inbox.receive(&kind, &body)
-        // The mapping ends here, before the upload is removed.
+    let kept = {
+        let on_its_way = app.arrivals.start(&key, announced_size(&headers));
+        match app.take_in(&headers, body, &on_its_way).await {
+            Ok(incoming) => {
+                let app = app.clone();
+                let keep = move || app.inbox.receive(incoming);
+                spawn_blocking(keep).await.unwrap_or_else(|_| Err("something went wrong on the laptop".into()))
+            }
+            Err(why) => Err(why),
+        }
     };
-    let kept = spawn_blocking(keep).await.unwrap_or_else(|_| Err("something went wrong on the laptop".into()));
-    let item = kept.map_err(refused)?;
+    // Only the phone needs to know about an upload that broke off, but a full disk is for both.
+    if (kept.is_ok() || app.inbox.folder.trouble().is_some()) && app.arrivals.arrived(&key, kept.as_ref().map_err(|why| why.as_str())) {
+        app.clone().wait_for_end();
+    }
+    let kept = kept.map_err(refused)?;
     {
-        let mut now = asked.now();
+        let mut now = app.now();
         now.handled = now.offered.take().or(now.handled.take());
     }
-    Ok(item.name.map_or("The text is ready to paste.".into(), |name| format!("{name} is in Downloads.")).into_response())
+    let answer = match (kept.item.name, kept.copied) {
+        (Some(name), _) => format!("{name} is in {}.", kept.place),
+        (None, true) => "The text is ready to paste.".into(),
+        (None, false) => "The text is on the laptop, but another program there is using the clipboard. Copy it from Phone Drop's page.".into(),
+    };
+    Ok(answer.into_response())
 }
 
 /// Marks things as collected once the phone has all of it.
@@ -649,7 +749,10 @@ async fn from_own_page(State(app): Shared, request: Request, next: Next) -> Resp
     next.run(request).await
 }
 
-async fn state(State(app): Shared) -> Response {
+/// With "?few" it only has the newest of what arrived, for a page that shows no more.
+async fn state(State(app): Shared, uri: Uri) -> Response {
+    let (asked, most) = (app.clone(), if uri.query() == Some("few") { FEW } else { usize::MAX });
+    let (items, count) = spawn_blocking(move || asked.inbox.rows(most)).await.unwrap_or_default();
     let (networks, blocked, phones, code) = {
         let mut now = app.now();
         let code = now.phones.number();
@@ -675,7 +778,11 @@ async fn state(State(app): Shared) -> Response {
         "update": app.updates.for_page(),
         "keys": app.keys,
         "waiting": app.outbox.rows(),
-        "items": app.inbox.rows(),
+        "items": items,
+        "count": count,
+        "coming": app.arrivals.for_page(),
+        "folder": app.inbox.folder.for_page(),
+        "messages": app.arrivals.is_on(),
     });
     ([(header::CONTENT_TYPE, "application/json")], answer.to_string()).into_response()
 }
@@ -723,7 +830,16 @@ async fn send_file(State(app): Shared, UrlPath(name): UrlPath<String>, headers: 
 
 async fn act(State(app): Shared, UrlPath(action): UrlPath<String>) -> Answer {
     match action.as_str() {
-        "folder" => host::open(&app.folder.to_string_lossy()),
+        "folder" => app.open_folder().map_err(failed)?,
+        "clear" => app.inbox.clear().map_err(failed)?,
+        "usual-folder" => app.inbox.folder.choose(None).map_err(failed)?,
+        "choose-folder" => {
+            let now = app.inbox.folder.path();
+            let Some(path) = spawn_blocking(move || host::pick_folder(&now)).await.map_err(failed)?.map_err(failed)? else {
+                return Ok("ok".into_response());
+            };
+            app.inbox.folder.choose(Some(path)).map_err(|why| refuse(StatusCode::CONFLICT, why))?;
+        }
         "allow-phones" => {
             // Windows asks the person, so this may take a while.
             let port = app.port;
@@ -771,15 +887,19 @@ async fn act_on(State(app): Shared, UrlPath((action, id)): UrlPath<(String, Stri
         }
         "start-by-itself" => autostart::set(id == "on").map_err(failed)?,
         "updates" => app.updates.set(id == "on").map_err(failed)?,
+        "messages" => app.arrivals.set(id == "on").map_err(failed)?,
         "in-menus" => app.places.set(id == "on").map_err(failed)?,
         "unsend" => app.outbox.remove(&id),
         "send-again" => app.outbox.send_again(&id),
-        "copy" | "show" | "remove" => {
+        "copy" | "show" | "open" | "remove" => {
             let item = app.inbox.find(&id).ok_or_else(not_found)?;
             match (action.as_str(), item.path.clone()) {
                 ("remove", _) => app.inbox.remove(&id).map_err(failed)?,
                 ("show", Some(path)) => {
-                    app.ask_windows(move || host::show_in_folder(&path)).await.unwrap_or(Ok(())).map_err(failed)?;
+                    app.ask_windows(move || host::show_in_folder(&[path])).await.unwrap_or(Ok(())).map_err(failed)?;
+                }
+                ("open", Some(path)) if opens(&item) && path.is_file() => {
+                    app.ask_windows(move || host::open(&path.to_string_lossy())).await;
                 }
                 ("copy", _) => {
                     let copied = spawn_blocking(move || app.inbox.copy_again(&item)).await;

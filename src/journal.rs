@@ -21,7 +21,8 @@ pub fn log(message: impl AsRef<str>) {
     let Some(path) = FILE.get() else { return };
     let [year, month, day, hour, minute, second] = host::local_time();
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let message = message.as_ref();
+        // One line each, whatever is in it.
+        let message = message.as_ref().replace(char::is_control, " ");
         let _ = writeln!(file, "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}  {message}");
     }
 }
