@@ -75,5 +75,11 @@ try:
     now=most_memory(a.p.pid); check(f"none of that needs much memory ({before:.0f} -> {now:.0f} MB)",now-before<40)
     a.send(file=("a.jpg","image/jpeg",b"\xff\xd8\xff"+bytes(60_000_000))); before=most_memory(a.p.pid); one=json.loads(a.req("GET","/api/state")[1])["items"][0]["id"]; r=a.req("GET","/file/"+one); now=most_memory(a.p.pid)
     check(f"a large picture is shown bit by bit ({before:.0f} -> {now:.0f} MB)",r[0]==200 and len(r[1])==60_000_003 and now-before<20); r=None
+    here,many=[f"127.0.0.{n}" for n in range(10,14)],[]; free=shutil.disk_usage(a.data).free
+    for own in here:
+        for _ in range(30): many.append(line(a,f"POST /{a.key}/send HTTP/1.1\r\nHost: x\r\nContent-Type: video/quicktime\r\nContent-Length: {5<<30}\r\n\r\nx".encode(),own))
+    time.sleep(1); taken=sum(map(is_open,many)); check(f"space is promised once: {taken} times 5 GB of {free>>30} GB",taken*(5<<30)<=free)
+    for s in many: s.close()
+    time.sleep(.5); check("and is there again after that",a.send(text="hello")[0]==200)
 finally: a.stop()
 c.done("security")

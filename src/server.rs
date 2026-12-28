@@ -40,6 +40,7 @@ use crate::networks::{Approved, Network};
 use crate::outbox::{Outbox, Waiting};
 use crate::phones::{Phones, name_of};
 use crate::places::Places;
+use crate::room::{Kept, Room};
 use crate::update::{Tell, Updates};
 use crate::{autostart, firewall, guests, here, host, picture};
 
@@ -105,6 +106,7 @@ pub struct App {
     arguments: Vec<String>,
     inbox: Inbox,
     outbox: Outbox,
+    room: Room,
     now: Mutex<Now>,
     sites: tokio::sync::Mutex<HashMap<(Ipv4Addr, String), Site>>,
     look_again: Notify,
@@ -155,6 +157,7 @@ impl App {
             arguments,
             inbox,
             outbox,
+            room: Room::default(),
             now: Mutex::new(now),
             sites: Default::default(),
             look_again: Notify::new(),
@@ -273,19 +276,19 @@ impl App {
 
     /// Writes what is coming in to a file of its own, so that long videos don't fill the memory.
     async fn save_upload(&self, headers: &HeaderMap, body: Body) -> Result<Upload, String> {
-        let check = |size: u64| {
+        let room_for = |size: u64| {
             if size > LARGEST {
                 return Err("it is larger than 5 GB".to_string());
             }
             // Room for the upload and then for the copy that is kept.
             let free = host::free_space(&self.data).min(host::free_space(&self.folder));
-            if free < 2 * size + SPARE { Err("the laptop does not have enough free space".into()) } else { Ok(()) }
+            self.room.keep(2 * size, free.saturating_sub(SPARE)).ok_or("the laptop does not have enough free space".to_string())
         };
         let announced = headers.get(header::CONTENT_LENGTH).and_then(|size| size.to_str().ok()?.parse().ok());
-        check(announced.unwrap_or(0))?;
+        let kept = room_for(announced.unwrap_or(0))?;
 
         let id = host::random_id().map_err(|error| error.to_string())?;
-        let upload = Upload(self.data.join("tmp").join(id));
+        let mut upload = Upload(self.data.join("tmp").join(id), kept);
         let failed = |error: std::io::Error| format!("the laptop can't save it: {error}");
         let mut file = tokio::fs::File::create_new(&upload.0).await.map_err(failed)?;
         let (mut stream, mut size, mut checked) = (body.into_data_stream(), 0u64, 0u64);
@@ -293,10 +296,11 @@ impl App {
             let part = part.map_err(|_| "the upload was cut off")?;
             size += part.len() as u64;
             if announced.is_none() && size - checked > 64 << 20 {
-                check(size)?;
+                upload.1 = room_for(size)?;
                 checked = size;
             }
             file.write_all(&part).await.map_err(failed)?;
+            upload.1.used(part.len());
         }
         file.flush().await.map_err(failed)?;
         if size == 0 { Err("nothing was sent".into()) } else { Ok(upload) }
@@ -304,7 +308,7 @@ impl App {
 }
 
 /// An upload in progress. Gone once it is dropped.
-struct Upload(PathBuf);
+struct Upload(PathBuf, Kept);
 
 impl Drop for Upload {
     fn drop(&mut self) {

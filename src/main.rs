@@ -19,6 +19,7 @@ mod outbox;
 mod phones;
 mod picture;
 mod places;
+mod room;
 mod send;
 mod server;
 mod update;
