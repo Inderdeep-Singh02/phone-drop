@@ -44,7 +44,7 @@ use crate::folder::{Folder, capital};
 use crate::guests::is_encrypted;
 use crate::inbox::{Inbox, Item, free_name, opens, safe_name};
 use crate::incoming::Incoming;
-use crate::journal::log;
+use crate::journal::{log, pace};
 use crate::networks::{Approved, Network};
 use crate::outbox::{Outbox, Waiting};
 use crate::phones::{Phones, name_of};
@@ -565,7 +565,7 @@ impl App {
     async fn take_in(self: &Arc<Self>, headers: &HeaderMap, body: Body, on_its_way: &OnItsWay<'_>) -> Result<Incoming, String> {
         let kind = headers.get(header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok()).unwrap_or("");
         let mut coming = Pouring::start(headers, body, &self.inbox.folder.path(), &self.room).await?;
-        let mut incoming = Incoming::new(kind)?;
+        let (mut incoming, since) = (Incoming::new(kind)?, Instant::now());
         while let Some(part) = coming.next().await? {
             on_its_way.more(part.len());
             incoming.take(&part)?;
@@ -580,6 +580,7 @@ impl App {
             }
         }
         incoming.end()?;
+        pace("received", coming.size, since.elapsed());
         if coming.size == 0 { Err("nothing was sent".into()) } else { Ok(incoming) }
     }
 
@@ -929,12 +930,16 @@ struct Receipt {
     part: Option<std::ops::Range<u64>>,
     /// Keeps what it is about from being too old until then.
     _in_use: Vec<Arc<()>>,
+    since: Instant,
 }
 
 impl Drop for Receipt {
     fn drop(&mut self) {
         match &self.part {
-            Some(part) => self.ids.iter().for_each(|id| self.app.outbox.had(id, part.clone(), &self.phone)),
+            Some(part) => {
+                pace("sent", part.end - part.start, self.since.elapsed());
+                self.ids.iter().for_each(|id| self.app.outbox.had(id, part.clone(), &self.phone));
+            }
             None if self.left == 0 => self.app.outbox.collected(&self.ids, &self.phone),
             None => {}
         }
@@ -1021,7 +1026,7 @@ fn list_for(app: Arc<App>, key: &str, address: String, photos_apart: bool) -> Re
     let place = |item: &Waiting| format!("{address}waiting/{}/{}", item.id, utf8_percent_encode(&item.name, IN_ADDRESS));
     let (answer, texts) = app.outbox.list(&phone, place, photos_apart);
     let text = answer.to_string();
-    let receipt = Receipt { app, phone, ids: texts, left: text.len() as u64, part: None, _in_use: Vec::new() };
+    let receipt = Receipt { app, phone, ids: texts, left: text.len() as u64, part: None, _in_use: Vec::new(), since: Instant::now() };
     let whole = unfold((Some(text), receipt), |(text, mut receipt)| async move {
         let text = text?;
         receipt.left = 0;
@@ -1083,7 +1088,7 @@ async fn collect_file(
     file.seek(SeekFrom::Start(part.start)).await.map_err(failed)?;
     let size = part.end - part.start;
     let ids = if uri.query() == Some("look") { Vec::new() } else { vec![id.clone()] };
-    let receipt = Receipt { app, phone, ids, left: size, part: Some(part.start..part.start), _in_use: vec![item.in_use] };
+    let receipt = Receipt { app, phone, ids, left: size, part: Some(part.start..part.start), _in_use: vec![item.in_use], since: Instant::now() };
     let parts = unfold((file, receipt), |(mut file, mut receipt)| async move {
         if receipt.left == 0 {
             return None;
@@ -1126,7 +1131,7 @@ async fn collect_all(State(app): Shared, UrlPath((key, name)): UrlPath<(String, 
     }
     let zip = Zip::new(entries);
     let size = zip.size();
-    let receipt = Receipt { app, phone, ids, left: size, part: None, _in_use: in_use };
+    let receipt = Receipt { app, phone, ids, left: size, part: None, _in_use: in_use, since: Instant::now() };
     let parts = unfold((Some(zip), receipt), |(zip, mut receipt)| async move {
         let mut zip = zip.filter(|_| receipt.left > 0)?;
         let read = spawn_blocking(move || {

@@ -3,6 +3,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use crate::host;
 
@@ -24,5 +25,13 @@ pub fn log(message: impl AsRef<str>) {
         // One line each, whatever is in it.
         let message = message.as_ref().replace(char::is_control, " ");
         let _ = writeln!(file, "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}  {message}");
+    }
+}
+
+/// How fast something large went, to tell a slow network from a slow program.
+pub fn pace(what: &str, size: u64, took: Duration) {
+    if size >= 10_000_000 {
+        let (size, took) = (size as f64 / 1e6, took.as_secs_f64().max(0.001));
+        log(format!("{what} {size:.0} MB in {took:.1} s, {:.0} MB/s", size / took));
     }
 }

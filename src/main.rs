@@ -219,6 +219,7 @@ fn main() {
         open_page();
     }
     host::run_until_quit(send_copied);
+    journal::log("quit");
     host::hide_tray();
     app.inbox.settle();
     std::process::exit(0);
