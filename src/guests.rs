@@ -32,6 +32,8 @@ const TOGETHER: usize = 128;
 /// How long a connection may do nothing, or take to say what it wants. What it sends or gets then takes as
 /// long as it takes.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// Everything encrypted starts with this byte, and no request does.
+const ENCRYPTS: u8 = 0x16;
 
 pub async fn serve<L: Listener<Io = Line, Addr = SocketAddr>>(mut door: L, side: Router, encryption: Option<Arc<Encryption>>) {
     let mut http = http1::Builder::new();
@@ -45,17 +47,18 @@ pub async fn serve<L: Listener<Io = Line, Addr = SocketAddr>>(mut door: L, side:
         let side = side.layer(Extension(ConnectInfo(Caller(from.ip()))));
         let (http, accept) = (http.clone(), encryption.as_ref().and_then(|encryption| encryption.accept()));
         tokio::spawn(async move {
-            // Both kinds come in at the same port. Everything encrypted starts with this byte, and no request does.
-            if let Some(accept) = accept
-                && let Ok(Some(0x16)) = timeout(PATIENCE, line.first_byte()).await
-            {
-                if let Ok(Ok(line)) = timeout(PATIENCE, accept.accept(line)).await {
-                    talk(http, line, side, true).await;
+            let _seat = seat;
+            let Some(accept) = accept else { return talk(http, line, side, false).await };
+            // Both kinds come in at the same port.
+            match timeout(PATIENCE, line.first_byte()).await {
+                Ok(Some(ENCRYPTS)) => {
+                    if let Ok(Ok(line)) = timeout(PATIENCE, accept.accept(line)).await {
+                        talk(http, line, side, true).await;
+                    }
                 }
-            } else {
-                talk(http, line, side, false).await;
+                Ok(_) => talk(http, line, side, false).await,
+                Err(_) => {} // it says nothing
             }
-            drop(seat);
         });
     }
 }

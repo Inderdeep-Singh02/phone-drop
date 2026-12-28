@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use rcgen::{
     BasicConstraints, CertificateParams, CidrSubnet, DnType, ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, Issuer, KeyPair, KeyUsagePurpose,
-    NameConstraints, date_time_ymd,
+    NameConstraints, PKCS_ECDSA_P256_SHA256, date_time_ymd,
 };
 use rustls::ServerConfig;
 use rustls::crypto::ring;
@@ -173,7 +173,7 @@ fn authority(name: &str, start: u64) -> Result<(String, Issuer<'static, KeyPair>
         // What isn't mentioned would be allowed.
         excluded_subtrees: vec![GeneralSubtree::IpAddress(CidrSubnet::V4([0; 4], [0; 4])), GeneralSubtree::IpAddress(CidrSubnet::V6([0; 16], [0; 16]))],
     });
-    let key = KeyPair::generate()?;
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
     let certificate = hex(about.self_signed(&key)?.der());
     Ok((certificate, Issuer::new(about, key)))
 }
@@ -185,7 +185,7 @@ fn server(name: &str, from: u64, authority: &Issuer<KeyPair>) -> Result<Server, 
     about.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     about.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     about.use_authority_key_identifier_extension = true;
-    let key = KeyPair::generate()?;
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
     let certificate = hex(about.signed_by(&key, authority)?.der());
     Ok(Server { from, until: from + LASTS, certificate, key: hex(&key.serialize_der()) })
 }

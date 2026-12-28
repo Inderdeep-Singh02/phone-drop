@@ -256,7 +256,8 @@ async function refresh() {
   encrypted = now.phones.some(p => p.encrypted && !p.lost);
   $('about-encryption').textContent = !now.encryption ? 'Only needed on networks that others use too. Each iPhone then takes a few steps.'
     : encrypted ? 'Phones without it go on as before.'
-    : 'Now link your iPhone again with the code below, and tap Set it up on the page that opens. Then remove its old entry here.';
+    : linked ? 'Now link your iPhone again with the code below, and tap Set it up on the page that opens. Then remove its old entry here.'
+    : 'Now link your iPhone with the code below, and tap Set it up on the page that opens.';
 }
 
 async function sendFiles(files) {
