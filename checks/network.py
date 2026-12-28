@@ -58,7 +58,6 @@ try:
         check("every real network is off too",all(not n["approved"] for n in b.state()["networks"]))
         ls=c.subprocess.run(["netstat","-ano","-p","tcp"],capture_output=True,text=True).stdout; ls=[l.split()[1] for l in ls.splitlines() if l.strip().endswith(str(b.p.pid)) and "LISTENING" in l]; check("listens on this computer only",ls==[f"127.0.0.1:{b.port}"],ls)
     finally: b.stop()
-    s=socket.socket(); s.bind(("127.0.0.1",8790+c.SHIFT)); s.listen(); r=c.subprocess.run([c.EXE,"--tray","--port",str(8790+c.SHIFT),"--data",str(a.data/"x"),"--save-to",str(a.data/"y")],timeout=20); check("says so if the port is taken",r.returncode==1 and f"using port {8790+c.SHIFT}" in (a.data/"x"/"log.txt").read_text())
     check("real Downloads untouched",c.downloads()==real)
 finally: a.stop()
 c.done("network and security")

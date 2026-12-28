@@ -2,6 +2,8 @@
 import common as c, ctypes, http.client, os, pathlib, re, shutil, socket, subprocess, sys, tempfile, time
 from common import check, PHONE
 from scan import scan
+try: from browser import Browser
+except ImportError: Browser=None
 OWN="127.0.0.1"; me=pathlib.Path(sys.executable).stem.lower()
 def held(address,port): s=socket.socket(); s.bind((address,port)); s.listen(); return s  # by another program: this one
 PATIENCE=int(os.environ.get("PATIENCE",30))  # other work on this computer can make everything slow
@@ -89,7 +91,17 @@ def reserved():
         s=a.state(); check("with a phone: the page opens and says that it's Windows",s["shut"]=={"why":"windows","name":None} and len(s["phones"])==1,s["shut"]); return
     print("nothing is reserved here, so that wasn't tested")
 
+def page():
+    if not Browser: return print("no browser.py here, so the page wasn't tested")
+    a=copy(); key=a.link(); a.stop(tidy=False); other=held(PHONE,a.usual); a.start(); b=Browser(f"http://localhost:{a.page_port}/"); text=lambda x: b.js(f"document.querySelector('{x}').innerText"); shown=lambda x: b.js(f"!!document.querySelector('{x}').offsetParent")
+    try:
+        check("the page says what is in the way",b.until("document.querySelector('#here').innerText.includes('is using port')") and shown("#setup") and not shown("#step2") and text("#setup-title")=="Your phone can't reach this laptop",text("#setup"))
+        b.js("document.querySelector('#here button').click()"); check("it asks before phones have to be linked again",b.said and "scan the code again" in b.said[-1],b.said); check("then there is a code",b.until("document.querySelector('#code').offsetParent") and a.state()["shut"] is None and not b.js("document.querySelector('#help').open"))
+        b.js("document.querySelector('#help summary').click()"); check("the second code has numbers",b.until("document.querySelector('#tips img')?.naturalWidth") and scan(b.js("fetch(document.querySelector('#tips img').src).then(x=>x.text())")).startswith(f"http://{PHONE}:{a.phones}/"),text("#help")); check("next to what to look at",all(x in text("#tips") for x in ("same network. The laptop is on Test network","VPN","hotspot")),text("#tips"))
+        a.link(); check("once the phone is linked, all that is gone",b.until("!document.querySelector('#setup').offsetParent")); check("no errors on the page",not [x for x in b.said if x.startswith("ERROR")],b.said)
+    finally: b.stop(); other.close()
+
 try:
-    for test in (awake,by_number,taken_before_any_phone,taken_with_a_phone,taken_on_the_network,reserved): part(test)
+    for test in (page,awake,by_number,taken_before_any_phone,taken_with_a_phone,taken_on_the_network,reserved): part(test)
 finally: [a.stop() for a in copies]
 c.done("reaching the laptop")

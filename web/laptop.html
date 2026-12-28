@@ -78,7 +78,7 @@
 
   <section id="setup" class="card" hidden>
     <h2 id="setup-title">Set up</h2>
-    <div class="step" id="step1"><span class="number">1</span><div><b id="step1-title">Turn it on for this network</b>
+    <div class="step" id="step1"><span class="number" id="step1-number">1</span><div><b id="step1-title">Turn it on for this network</b>
       <div class="soft" id="about-on">Only on your home Wi-Fi or your own hotspot. Windows asks for permission once.</div>
       <div id="here"></div>
       <label class="soft" id="too-row" style="display:block;margin-top:10px"><input type="checkbox" id="too" checked> Start with Windows</label></div></div>
@@ -175,7 +175,7 @@ function waits(item) {
 
 const network = n => el('div', { className: 'line' },
   el('span', { className: 'grow', textContent: n.name + (n.here ? n.vpn ? ' (VPN)' : '' : ' (not here now)') }),
-  ...(n.quiet ? [button('No phone came through yet', () => { $('help').open = true; showCode(); }, { title: 'See the usual reasons' })] : []),
+  ...(n.quiet ? [el('span', { className: 'soft', textContent: 'No phone yet' }), button('Why?', () => { $('help').open = true; showCode(); })] : []),
   n.approved ? button('Stop using', () => act('disapprove/' + encodeURIComponent(n.id)))
     : button('Approve', () => act('approve/' + encodeURIComponent(n.id))));
 
@@ -201,7 +201,7 @@ const WHY = {
   ask: () => ['Windows asks for permission once.', 'Allow in Windows Firewall', allow],
   'against-us': () => ['Windows Firewall has a rule that keeps phones out. Windows adds it when its question is answered with Cancel.', 'Allow in Windows Firewall', allow],
   rule: s => [`The rule "${s.name}" in Windows Firewall keeps phones out. If it's yours to change, turn it off there under Inbound Rules.`, 'Open Windows Firewall', openFirewall],
-  everything: () => ['Windows Firewall blocks all incoming connections. Open its settings, choose the network marked as active, and untick that at the bottom.', 'Open its settings', openFirewall],
+  everything: () => ['Windows Firewall blocks all incoming connections. Open its settings, choose the network marked as active, and untick the box under Incoming connections.', 'Open its settings', openFirewall],
   company: () => ["On this network, the company behind the laptop decides who gets in, and phones don't. Use your phone's hotspot instead."],
   program: s => [`${s.name || 'Another program'} is using port ${s.port}, where your phone looks for this laptop. Close it, and your phone gets in again.`, 'Use another port', changePort],
   person: s => [`Phone Drop is also open for somebody else who is signed in on this laptop, and only one of you can have port ${s.port}, where your phone looks for it.`, 'Use another port', changePort],
@@ -216,7 +216,7 @@ function setUp({ networks, shut, none, busy }) {
   return [el('div', { className: 'soft', textContent: why }), ...(click ? [row(text, click)] : [])];
 }
 
-const list = names => names.length > 1 ? names.slice(0, -1).join(', ') + ' or ' + names.at(-1) : names[0];
+const list = names => names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names.at(-1) : names[0];
 function tips({ open, code, on, off, vpn, firewalls, named, quiet }) {
   const point = (...parts) => el('li', {}, ...parts), bold = text => el('b', { textContent: text });
   const second = named || on.length > 1;
@@ -274,7 +274,7 @@ async function refresh() {
   $('step1-title').textContent = approved && shut ? 'Let phones in' : 'Turn it on for this network';
   $('step1').classList.toggle('done', usable);
   $('step2').classList.toggle('done', linked);
-  $('step2').hidden = lost;
+  $('step1-number').hidden = $('step1-title').hidden = $('step2').hidden = lost;
   $('about-on').hidden = approved;
   $('too-row').hidden = now.networks.some(n => n.approved);
   const show = usable && !$('setup').hidden, on = here.filter(n => n.address), real = here.filter(n => !n.vpn);
