@@ -189,10 +189,10 @@ const network = n => el('div', { className: 'line' },
   n.approved ? button('Stop using', () => act('disapprove/' + encodeURIComponent(n.id)), { about: n.name })
     : button('Approve', () => act('approve/' + encodeURIComponent(n.id)), { about: n.name }));
 
-const phone = p => el('div', { className: 'line' },
+const phone = (p, _, all) => el('div', { className: 'line' },
   el('span', { className: 'grow', textContent: p.name }),
   el('span', { className: 'soft', textContent: 'Last here ' + day(p.used), title: 'Linked ' + day(p.linked) }),
-  button('Rename', () => { const name = prompt('What do you want to call this phone?', p.name); if (name?.trim()) act('rename/' + p.id, name); }, { about: p.name }),
+  ...(all.length < 2 ? [] : [button('Rename', () => { const name = prompt('What do you want to call this phone?', p.name); if (name?.trim()) act('rename/' + p.id, name); }, { about: p.name })]),
   button('Remove', () => confirm('This phone can no longer send or get anything until you link it again. Continue?') && act('unlink/' + p.id), { about: p.name }));
 
 const choices = phones => [el('option', { value: 'any', textContent: 'Any phone' }), ...phones.map(p => el('option', { value: p.id,
