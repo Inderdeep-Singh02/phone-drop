@@ -1,6 +1,6 @@
 # What somebody else could try: on the same network, from another account here, or with a file that arrives.
 # Harmless: the libraries it puts next to the program are copies of Windows' own.
-import common as c, ctypes, http.client, json, pathlib, shutil, socket, subprocess, tempfile, threading, time
+import common as c, ctypes, http.client, json, pathlib, shutil, socket, ssl, subprocess, tempfile, threading, time
 from ctypes import wintypes as w
 from common import check, PHONE
 kernel=ctypes.WinDLL("kernel32"); kernel.OpenProcess.restype=w.HANDLE; windows=pathlib.Path(r"C:\Windows\System32"); EXE=pathlib.Path(c.EXE)
@@ -25,7 +25,11 @@ def loaded(port,around={}):  # everything it loads while it does a bit of everyt
     def watch():
         while busy: seen.update(libraries(a.p.pid)); time.sleep(.005)
     try:
-        a=c.App(port,"--no-clipboard"); watching=threading.Thread(target=watch); watching.start(); a.send("",("a.heic","image/heic",heic or b"\0\0\0\x18ftypheic not really"))
+        a=c.App(port,"--no-clipboard"); watching=threading.Thread(target=watch); watching.start(); a.send("",("a.heic","image/heic",heic or b"\0\0\0\x18ftypheic not really")); a.page("encryption/on")
+        with socket.create_connection((PHONE,a.port),timeout=5) as s:
+            trusting=ssl.create_default_context(); trusting.check_hostname=False; trusting.verify_mode=ssl.CERT_NONE
+            try: trusting.wrap_socket(s).close()
+            except OSError: pass  # older ones don't have it
         def look():  # what it needs for that is loaded long before GitHub answers
             try: a.page("look-for-updates")
             except OSError: pass

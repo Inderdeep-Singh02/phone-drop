@@ -34,7 +34,9 @@ use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::{Instant, sleep, timeout};
 
+use crate::encryption::Encryption;
 use crate::inbox::{Inbox, safe_name};
+use crate::guests::is_encrypted;
 use crate::journal::log;
 use crate::networks::{Approved, Network};
 use crate::outbox::{Outbox, Waiting};
@@ -57,6 +59,7 @@ const NOT_LINKED: &str = "This address doesn't work any more. Open Phone Drop on
 
 const LAPTOP_PAGE: &str = include_str!("../web/laptop.html");
 const PHONE_PAGE: &str = include_str!("../web/phone.html");
+const ENCRYPT_PAGE: &str = include_str!("../web/encrypt.html");
 const ICON: &[u8] = include_bytes!("../assets/icon_32.png");
 /// Signed, or a phone won't add them. See shortcuts/make.py.
 const SHORTCUT: &[u8] = include_bytes!("../shortcuts/Phone Drop.shortcut");
@@ -107,6 +110,7 @@ pub struct App {
     inbox: Inbox,
     outbox: Outbox,
     room: Room,
+    encryption: Arc<Encryption>,
     now: Mutex<Now>,
     sites: tokio::sync::Mutex<HashMap<(Ipv4Addr, String), Site>>,
     look_again: Notify,
@@ -129,6 +133,7 @@ impl App {
         }
         let inbox = Inbox::open(&data, folder.clone(), use_clipboard).map_err(unusable)?;
         let outbox = Outbox::open(&data).map_err(unusable)?;
+        let encryption = Arc::new(Encryption::open(&data));
 
         let places = Places::open(menus, &data.join("menus.txt"));
         let updates = Updates::open(&data, tell);
@@ -158,12 +163,13 @@ impl App {
             inbox,
             outbox,
             room: Room::default(),
+            encryption,
             now: Mutex::new(now),
             sites: Default::default(),
             look_again: Notify::new(),
             windows,
         });
-        let own = Site::open(Ipv4Addr::LOCALHOST, port, app.clone().laptop_side()).await.map_err(|error| {
+        let own = Site::open(Ipv4Addr::LOCALHOST, port, app.clone().laptop_side(), None).await.map_err(|error| {
             format!("Another program is using port {port}, maybe an older Phone Drop. Close it and open this one again.\n\n{error}")
         })?;
         std::mem::forget(own); // it stays open until the program ends
@@ -234,7 +240,7 @@ impl App {
                 blocked = true;
                 continue;
             }
-            match Site::open(place.0, port, self.clone().phone_side()).await {
+            match Site::open(place.0, port, self.clone().phone_side(), Some(self.encryption.clone())).await {
                 Ok(site) => {
                     sites.insert(place, site);
                 }
@@ -347,7 +353,8 @@ async fn careful(request: Request, next: Next) -> Response {
         (header::CACHE_CONTROL, "no-store"),
         (header::CONTENT_SECURITY_POLICY, rules),
     ] {
-        answer.headers_mut().insert(name, value.parse().unwrap());
+        // Nothing else sets any of these, but for the page about encryption, which has rules of its own.
+        answer.headers_mut().entry(name).or_insert(value.parse().unwrap());
     }
     answer
 }
@@ -365,8 +372,11 @@ impl App {
             .route("/{key}/get", get(collect_files))
             .route("/{key}/waiting/{id}/{name}", get(collect_file))
             .route("/{key}/box", get(phone_box))
+            .route("/{key}/encrypt", get(encrypt_page).post(encrypt))
+            .route("/{key}/Phone%20Drop.mobileconfig", get(profile))
             .route("/{key}/done/{id}", post(phone_done))
             .route_layer(from_fn_with_state(self.clone(), with_key))
+            .route("/encrypted", get(is_trusted))
             .route("/", get(front_door))
             .fallback(elsewhere)
             .layer(from_fn(careful))
@@ -386,7 +396,7 @@ async fn front_door() -> String {
 async fn with_key(State(app): Shared, ConnectInfo(Caller(from)): ConnectInfo<Caller>, request: Request, next: Next) -> Response {
     let mut parts = request.uri().path().splitn(3, '/').skip(1);
     let (key, wish) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or(""));
-    if app.now().phones.know(&key) {
+    if app.now().phones.know(&key, is_encrypted(request.headers())) {
         return next.run(request).await;
     }
     // A new phone comes with the code instead: in the browser, or with a Shortcut that scanned it.
@@ -416,21 +426,53 @@ async fn with_key(State(app): Shared, ConnectInfo(Caller(from)): ConnectInfo<Cal
 
 /// However the phone got here, it will find us the same way again.
 fn phone_address(headers: &HeaderMap, key: &str) -> String {
-    format!("http://{}/{key}/", host_of(headers))
+    let kind = if is_encrypted(headers) { "https" } else { "http" };
+    format!("{kind}://{}/{key}/", host_of(headers))
 }
 
-async fn phone_page(headers: HeaderMap, UrlPath(key): UrlPath<String>) -> Response {
-    let address = phone_address(&headers, &key);
+/// Runs the Shortcut and has it keep this address.
+fn link_to(address: &str) -> String {
     let link = format!("phonedrop:{address}");
-    let link = utf8_percent_encode(&link, NON_ALPHANUMERIC);
-    let link = format!("shortcuts://run-shortcut?name=Phone%20Drop&amp;input=text&amp;text={link}");
+    format!("shortcuts://run-shortcut?name=Phone%20Drop&input=text&text={}", utf8_percent_encode(&link, NON_ALPHANUMERIC))
+}
+
+async fn phone_page(State(app): Shared, headers: HeaderMap, UrlPath(key): UrlPath<String>) -> Response {
+    let address = phone_address(&headers, &key);
     let add = match LINK.trim() {
         icloud if icloud.starts_with("https://www.icloud.com/shortcuts/") => icloud,
         _ if SHORTCUT.is_empty() => "",
         _ => "Phone%20Drop.shortcut",
     };
     let page = PHONE_PAGE.replace("{{name}}", &escaped(&host::name())).replace("{{address}}", &escaped(&address));
-    Html(page.replace("{{link}}", &link).replace("{{add}}", add)).into_response()
+    let page = page.replace("{{encrypted}}", if is_encrypted(&headers) { "yes" } else if app.encryption.is_on() { "not yet" } else { "" });
+    Html(page.replace("{{link}}", &escaped(&link_to(&address))).replace("{{add}}", add)).into_response()
+}
+
+/// How to turn on encryption, first as always and then encrypted, which shows that it works.
+async fn encrypt_page(State(app): Shared, headers: HeaderMap) -> Answer {
+    let there = app.encryption.address(host_of(&headers)).ok_or_else(not_found)?;
+    let page = ENCRYPT_PAGE.replace("{{name}}", &escaped(&host::name())).replace("{{there}}", &escaped(&there));
+    let rules = format!("default-src 'self' 'unsafe-inline'; connect-src 'self' {there}; frame-ancestors 'none'");
+    Ok(([(header::CONTENT_SECURITY_POLICY, rules)], Html(page)).into_response())
+}
+
+/// The phone's new address. It must never leave here unencrypted.
+async fn encrypt(State(app): Shared, headers: HeaderMap, UrlPath(key): UrlPath<String>) -> Answer {
+    let certificate = app.encryption.id().filter(|_| is_encrypted(&headers)).ok_or_else(not_found)?;
+    let key = app.now().phones.encrypt(&key, certificate).map_err(failed)?.ok_or_else(not_found)?;
+    let address = phone_address(&headers, &key);
+    let answer = json!({ "address": address, "link": link_to(&address) });
+    Ok(([(header::CONTENT_TYPE, "application/json")], answer.to_string()).into_response())
+}
+
+async fn profile(State(app): Shared) -> Answer {
+    let profile = app.encryption.profile().ok_or_else(not_found)?;
+    Ok(([(header::CONTENT_TYPE, "application/x-apple-aspen-config")], profile).into_response())
+}
+
+/// The page asks this from its other, unencrypted address. That there is an answer says it all.
+async fn is_trusted() -> Response {
+    ([(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], "yes").into_response()
 }
 
 pub fn escaped(text: &str) -> String {
@@ -665,7 +707,12 @@ async fn state(State(app): Shared) -> Response {
         let away = now.approved.names.iter().filter(|(id, _)| !seen.contains(*id));
         rows.extend(away.map(|(id, name)| json!({ "id": id, "name": name, "here": false, "approved": true })));
         let phones = now.phones.list.iter();
-        let phones = phones.map(|phone| json!({ "id": phone.id, "name": phone.name, "linked": phone.linked, "used": phone.used }));
+        let current = app.encryption.id();
+        let phones = phones.map(|phone| {
+            let encrypted = phone.certificate.is_some();
+            let lost = encrypted && phone.certificate != current;
+            json!({ "id": phone.id, "name": phone.name, "linked": phone.linked, "used": phone.used, "encrypted": encrypted, "lost": lost })
+        });
         (rows, now.blocked, serde_json::Value::from_iter(phones), code)
     };
     let answer = json!({
@@ -676,6 +723,7 @@ async fn state(State(app): Shared) -> Response {
         "code": code,
         "startsByItself": autostart::is_on(),
         "inMenus": app.places.is_on(),
+        "encryption": app.encryption.is_on(),
         "update": app.updates.for_page(),
         "keys": app.keys,
         "waiting": app.outbox.rows(),
@@ -786,6 +834,7 @@ async fn act_on(State(app): Shared, UrlPath((action, id)): UrlPath<(String, Stri
         "start-by-itself" => autostart::set(id == "on").map_err(failed)?,
         "updates" => app.updates.set(id == "on").map_err(failed)?,
         "in-menus" => app.places.set(id == "on").map_err(failed)?,
+        "encryption" => app.encryption.set(id == "on").map_err(failed)?,
         "unsend" => app.outbox.remove(&id),
         "send-again" => app.outbox.send_again(&id),
         "copy" | "show" | "remove" => {
@@ -816,11 +865,11 @@ struct Site {
 }
 
 impl Site {
-    async fn open(address: Ipv4Addr, port: u16, side: Router) -> std::io::Result<Self> {
+    async fn open(address: Ipv4Addr, port: u16, side: Router, encryption: Option<Arc<Encryption>>) -> std::io::Result<Self> {
         let listener = TcpListener::bind((address, port)).await?;
         let (open, watching) = watch::channel(());
         let task = tokio::spawn(async move {
-            guests::serve(Door { listener, watching }, side).await;
+            guests::serve(Door { listener, watching }, side, encryption).await;
         });
         Ok(Self { task, _open: open })
     }
@@ -870,13 +919,19 @@ impl Listener for Door {
 }
 
 /// A connection that ends when its site closes.
-struct Line {
+pub struct Line {
     stream: TcpStream,
     /// Finishes when the site closes. None once it has.
     cut: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
 }
 
 impl Line {
+    /// Without taking it. None if the other end is gone.
+    pub async fn first_byte(&mut self) -> Option<u8> {
+        let mut byte = [0];
+        self.stream.peek(&mut byte).await.is_ok_and(|size| size == 1).then_some(byte[0])
+    }
+
     fn check(&mut self, context: &mut Context) -> std::io::Result<()> {
         if let Some(cut) = &mut self.cut
             && cut.as_mut().poll(context).is_pending()

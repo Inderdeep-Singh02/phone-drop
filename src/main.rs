@@ -4,6 +4,7 @@
 
 mod autostart;
 mod clipboard;
+mod encryption;
 mod fetch;
 mod firewall;
 mod guests;

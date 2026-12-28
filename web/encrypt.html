@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phone Drop: encryption</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f5f5f3; --card: #fff; --ink: #1c1c1a; --soft: #6a6a65; --line: #deded9; --accent: #1f6f54; --on: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #171817; --card: #212322; --ink: #ecece8; --soft: #a0a29d; --line: #353836; --accent: #7cc7a8; --on: #10241c; } }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.45 -apple-system, system-ui, sans-serif; }
+  main { max-width: 480px; margin: 0 auto; padding: 28px 18px 48px; }
+  h1 { font-size: 26px; margin: 0 0 18px; }
+  p { margin: 0 0 14px; }
+  a { color: var(--accent); }
+  .soft { color: var(--soft); font-size: 15px; } .soft b { color: var(--ink); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 12px; overflow-wrap: anywhere; }
+  .card > b { display: block; margin-bottom: 2px; }
+  .button { display: block; width: 100%; font: inherit; text-align: center; text-decoration: none; background: var(--accent); color: var(--on); font-weight: 600; border: 1px solid var(--accent); border-radius: 12px; padding: 12px; margin-top: 12px; cursor: pointer; }
+  .button:disabled { opacity: .5; }
+  .button:focus-visible, a:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Encryption</h1>
+  <p id="news" class="card" role="status" hidden></p>
+
+  <div id="before">
+    <p class="soft">For iPhone and iPad. Do this at home, or on another network you trust: somebody who controls the network could give you a different profile.</p>
+    <div class="card"><b>1. Install the profile</b><span class="soft">Tap Download, then Allow. Then open <b>Settings</b>, tap <b>Profile Downloaded</b> near the top, and tap <b>Install</b>. Do it right away: after 8 minutes your phone deletes the download.<br><br>It says that the profile isn't signed. That's how it should be, because this laptop made it, and not a company.</span>
+      <a class="button" href="Phone%20Drop.mobileconfig">Download</a></div>
+    <div class="card"><b>2. Trust it</b><span class="soft">In <b>Settings</b>, open <b>General</b> &gt; <b>About</b> &gt; <b>Certificate Trust Settings</b>, at the very bottom. Turn on <b>Phone Drop on {{name}}</b>.<br><br>It only counts for this laptop, and for no website.</span></div>
+    <div class="card"><b>3. See if it works</b><span class="soft">Come back to this page for that.</span>
+      <button class="button" id="check">Check and link</button></div>
+  </div>
+
+  <div id="after" hidden>
+    <div class="card"><b>It works</b><span class="soft">This page is encrypted. Now give the Shortcut its new address. After that, the old one doesn't work any more.</span>
+      <a class="button" id="link" hidden>Link this phone</a></div>
+    <p class="soft">Without the Shortcut, or with ones you made yourself? <a id="open">Open the new page</a> and keep it. Your own Shortcuts need their new addresses from there.</p>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const say = text => { $('news').textContent = text; $('news').hidden = !text; };
+
+$('check').onclick = async () => {
+  $('check').disabled = true;
+  say('Checking…');
+  const works = await fetch('{{there}}/encrypted', { signal: AbortSignal.timeout?.(10000) }).then(res => res.ok, () => false);
+  $('check').disabled = false;
+  if (works) return location.href = '{{there}}' + location.pathname;
+  say('That didn\'t work yet. Is Phone Drop on {{name}} turned on under Certificate Trust Settings? If it isn\'t in that list, do step 1 again.');
+  scrollTo({ top: 0 });
+};
+
+// The new address is only told here, where nobody else can read it.
+async function link() {
+  const res = await fetch('encrypt', { method: 'POST' }).catch(() => null);
+  if (!res?.ok) return say(res ? await res.text() : 'Can\'t reach the laptop. Is it on, and on the same network?');
+  const now = await res.json();
+  $('link').href = now.link;
+  $('open').href = now.address;
+  $('link').hidden = false;
+  // Once the Shortcut has used its new address, the old one, which this page has, is no longer good.
+  document.addEventListener('visibilitychange', async () => {
+    if (document.hidden) return;
+    const old = await fetch('box').catch(() => null);
+    if (old?.status === 403) location.replace(now.address);
+  });
+}
+if (location.protocol === 'https:') {
+  $('before').hidden = true;
+  $('after').hidden = false;
+  link();
+}
+</script>
+</body>
+</html>

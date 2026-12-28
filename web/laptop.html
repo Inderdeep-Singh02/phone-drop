@@ -68,7 +68,9 @@
   <section class="card" id="settings" aria-label="Settings" hidden>
     <p><label><input type="checkbox" id="start"> Start with Windows</label><br>
       <label><input type="checkbox" id="menus"> Show in the Start menu and under Send to</label><br>
-      <label><input type="checkbox" id="updates"> Look for new versions</label></p>
+      <label><input type="checkbox" id="updates"> Look for new versions</label><br>
+      <label><input type="checkbox" id="encryption"> Encrypt what is sent</label><br>
+      <span class="soft" id="about-encryption"></span></p>
     <div id="networks"></div>
     <div id="phones"></div>
     <div class="line"><span class="grow">Link another phone</span><button id="show-code">Show code</button></div>
@@ -109,7 +111,7 @@ const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.crea
 const clock = at => new Date(at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const day = at => new Date(at * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e9).toFixed(1) + ' GB';
-let shown = {}, wantCode = false, busy = false, blocked = false, codeFor = null, phones = null, off = false, all = false, version = null, restarting = 0;
+let shown = {}, wantCode = false, busy = false, blocked = false, codeFor = null, phones = null, off = false, all = false, version = null, restarting = 0, encrypted = false;
 const NEWEST = 5, opened = new Set();
 
 function trouble(text) { $('trouble').textContent = text || ''; $('trouble').hidden = !text; }
@@ -177,7 +179,7 @@ const network = n => el('div', { className: 'line' },
 
 const phone = p => el('div', { className: 'line' },
   el('span', { className: 'grow', textContent: p.name }),
-  el('span', { className: 'soft', textContent: 'Last here ' + day(p.used), title: 'Linked ' + day(p.linked) }),
+  el('span', { className: 'soft', textContent: p.lost ? 'Link it again to encrypt it' : (p.encrypted ? 'Encrypted · ' : '') + 'Last here ' + day(p.used), title: 'Linked ' + day(p.linked) }),
   button('Remove', () => confirm('This phone can no longer send or get anything until you link it again. Continue?') && act('unlink/' + p.id)));
 
 // One click does everything that is needed on this side.
@@ -250,6 +252,11 @@ async function refresh() {
   $('more').textContent = all ? 'Show only the newest' : `Show all ${now.items.length}`;
   $('start').checked = now.startsByItself;
   $('menus').checked = now.inMenus;
+  $('encryption').checked = now.encryption;
+  encrypted = now.phones.some(p => p.encrypted && !p.lost);
+  $('about-encryption').textContent = !now.encryption ? 'Only needed on networks that others use too. Each iPhone then takes a few steps.'
+    : encrypted ? 'Phones without it go on as before.'
+    : 'Now link your iPhone again with the code below, and tap Set it up on the page that opens. Then remove its old entry here.';
 }
 
 async function sendFiles(files) {
@@ -283,6 +290,10 @@ $('start').onchange = e => act('start-by-itself/' + (e.target.checked ? 'on' : '
 function settings(open) { $('settings').hidden = !open; $('open-settings').ariaExpanded = open; if (open) scrollTo({ top: 0 }); }
 $('open-settings').onclick = () => settings($('settings').hidden);
 $('menus').onchange = e => act('in-menus/' + (e.target.checked ? 'on' : 'off'));
+$('encryption').onchange = async e => {
+  if (!e.target.checked && encrypted && !confirm('Encrypted phones can no longer send or get anything until you link them again. Continue?')) return refresh();
+  act('encryption/' + (e.target.checked ? 'on' : 'off'));
+};
 $('updates').onchange = e => act('updates/' + (e.target.checked ? 'on' : 'off'));
 $('look').onclick = async () => {
   const look = $('look'), old = look.textContent;

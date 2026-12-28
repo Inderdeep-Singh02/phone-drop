@@ -1,4 +1,4 @@
-//! Who may come in, and for how long. Everybody on an approved network can connect, also without being
+//! Who may come in, how, and for how long. Everybody on an approved network can connect, also without being
 //! linked, and somebody else may be signed in on this computer.
 
 use std::collections::HashMap;
@@ -6,13 +6,16 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::ConnectInfo;
-use axum::http::StatusCode;
+use axum::extract::{ConnectInfo, Request};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::middleware::map_request;
 use axum::serve::Listener;
 use axum::{Extension, Router};
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::time::timeout;
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
 use windows::Win32::Foundation::{STATUS_INFO_LENGTH_MISMATCH, STATUS_SUCCESS};
 use windows::Win32::NetworkManagement::IpHelper::*;
@@ -20,7 +23,8 @@ use windows::Win32::Networking::WinSock::AF_INET;
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::WindowsProgramming::SYSTEM_PROCESS_INFORMATION;
 
-use crate::server::Caller;
+use crate::encryption::Encryption;
+use crate::server::{Caller, Line};
 
 /// Connections at a time from one address. A browser uses six, and the Shortcut one.
 const EACH: usize = 32;
@@ -29,22 +33,49 @@ const TOGETHER: usize = 128;
 /// long as it takes.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-pub async fn serve<L: Listener<Addr = SocketAddr>>(mut door: L, side: Router) {
+pub async fn serve<L: Listener<Io = Line, Addr = SocketAddr>>(mut door: L, side: Router, encryption: Option<Arc<Encryption>>) {
     let mut http = http1::Builder::new();
     http.timer(TokioTimer::new()).header_read_timeout(PATIENCE);
     let port = door.local_addr().map_or(0, |here| here.port());
     let seats = Arc::new(Seats::default());
     loop {
-        let (line, from) = door.accept().await;
+        let (mut line, from) = door.accept().await;
         let Some(seat) = seats.take(from.ip()) else { continue };
         let side = if is_this_person(from, port) { side.clone() } else { not_theirs() };
-        let side = TowerToHyperService::new(side.layer(Extension(ConnectInfo(Caller(from.ip())))));
-        let served = http.serve_connection(TokioIo::new(line), side);
+        let side = side.layer(Extension(ConnectInfo(Caller(from.ip()))));
+        let (http, accept) = (http.clone(), encryption.as_ref().and_then(|encryption| encryption.accept()));
         tokio::spawn(async move {
-            let _ = served.await;
+            // Both kinds come in at the same port. Everything encrypted starts with this byte, and no request does.
+            if let Some(accept) = accept
+                && let Ok(Some(0x16)) = timeout(PATIENCE, line.first_byte()).await
+            {
+                if let Ok(Ok(line)) = timeout(PATIENCE, accept.accept(line)).await {
+                    talk(http, line, side, true).await;
+                }
+            } else {
+                talk(http, line, side, false).await;
+            }
             drop(seat);
         });
     }
+}
+
+async fn talk(http: http1::Builder, line: impl AsyncRead + AsyncWrite + Unpin + Send + 'static, side: Router, encrypted: bool) {
+    let mark = move |mut request: Request| async move {
+        request.headers_mut().remove(ENCRYPTED); // nobody can claim it
+        if encrypted {
+            request.headers_mut().insert(ENCRYPTED, HeaderValue::from_static("yes"));
+        }
+        request
+    };
+    let _ = http.serve_connection(TokioIo::new(line), TowerToHyperService::new(side.layer(map_request(mark)))).await;
+}
+
+const ENCRYPTED: HeaderName = HeaderName::from_static("x-phone-drop-encrypted");
+
+/// Whether this request came in over an encrypted connection.
+pub fn is_encrypted(headers: &HeaderMap) -> bool {
+    headers.contains_key(ENCRYPTED)
 }
 
 fn not_theirs() -> Router {
