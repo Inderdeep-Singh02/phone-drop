@@ -351,7 +351,9 @@ mod tests {
     fn large_ones_are_on_the_page_while_they_come() {
         let arrivals = Arrivals::open(PathBuf::new(), None);
         let (small, large, unknown) = (arrivals.start("a", Some(9)), arrivals.start("a", Some(LARGE * 2)), arrivals.start("b", None));
-        (small.more(3), large.more(LARGE as usize), unknown.more(LARGE as usize - 1));
+        small.more(3);
+        large.more(LARGE as usize);
+        unknown.more(LARGE as usize - 1);
         assert_eq!(arrivals.for_page(), json!([{ "size": LARGE * 2, "here": LARGE }]));
         unknown.more(1);
         assert_eq!(arrivals.for_page()[1], json!({ "size": null, "here": LARGE }));

@@ -81,7 +81,7 @@ pub fn get() -> Result<Copied> {
     }
     // Before the picture: spreadsheets copy both, and mean the text.
     if let Some(bytes) = held.bytes(UNICODE_TEXT) {
-        let letters: Vec<u16> = bytes.chunks_exact(2).map(|two| u16::from_le_bytes([two[0], two[1]])).take_while(|&letter| letter != 0).collect();
+        let letters: Vec<u16> = bytes.as_chunks().0.iter().map(|&two| u16::from_le_bytes(two)).take_while(|&letter| letter != 0).collect();
         let text = String::from_utf16_lossy(&letters).replace("\r\n", "\n");
         if !text.trim().is_empty() {
             return Ok(Copied::Text(text));

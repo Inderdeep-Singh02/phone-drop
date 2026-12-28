@@ -48,7 +48,7 @@ try:
     n=len(list(files.iterdir())); check("clear the list, keep the files",a.page("clear")[0]==200 and a.items()==[] and len(list(files.iterdir()))==n and json.loads((a.data/"items.json").read_text())==[])
 
     # the folder
-    shutil.rmtree(files); st,b,_=a.send("x",("again.pdf",O,b"%PDF")); check("a deleted folder is made again",st==200 and (files/"again.pdf").exists(),b)
+    shutil.rmtree("\\\\?\\"+str(files)); st,b,_=a.send("x",("again.pdf",O,b"%PDF")); check("a deleted folder is made again",st==200 and (files/"again.pdf").exists(),b)
     deny(files,True); quiet(); st,b,_=a.send("x",("no.pdf",O,b"%PDF")); m=said(); deny(files,False)
     check("not allowed: says so to the phone",st==400 and b==b"Not sent: Windows doesn't let Phone Drop save in Downloads.",(st,b)); check("and here",len(m)==1 and "wasn't saved" in m[0]["title"] and state().get("folder",{}).get("trouble")=="Windows doesn't let Phone Drop save in Downloads",m)
     a.send("x",("yes.pdf",O,b"%PDF")); check("until it works again",state().get("folder",{}).get("trouble","x") is None)
