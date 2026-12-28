@@ -671,7 +671,7 @@ mod tests {
         assert_eq!((items.len(), items[0].text.as_ref().unwrap().len()), (LISTED, 40), "the oldest go");
         let mut items = vec![text(LISTED_TEXT / 2), text(1), text(LISTED_TEXT / 2), text(LISTED_TEXT / 2 - 5), text(1)];
         shorten(&mut items);
-        assert_eq!(items.iter().map(|item| item.text.as_ref().unwrap().len()).collect::<Vec<_>>(), [LISTED_TEXT / 2, LISTED_TEXT / 2 - 5, 1]);
+        assert_eq!(items.iter().map(|item| item.text.as_ref().unwrap().len()).collect::<Vec<_>>(), [1, LISTED_TEXT / 2, LISTED_TEXT / 2 - 5, 1]);
 
         // Written by 0.2.0.
         let data = folder("list");

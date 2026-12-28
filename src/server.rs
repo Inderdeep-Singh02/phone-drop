@@ -323,16 +323,15 @@ impl App {
     /// Shows a message once the phone is done, and then nothing runs any more.
     fn wait_for_end(self: Arc<Self>) {
         tokio::spawn(async move {
-            loop {
-                sleep(QUIET).await;
+            let mut again = Some(QUIET);
+            while let Some(pause) = again {
+                sleep(pause).await;
                 let app = self.clone();
                 let finished = move || {
                     app.inbox.settle();
                     app.arrivals.finished()
                 };
-                if spawn_blocking(finished).await.unwrap_or(true) {
-                    break;
-                }
+                again = spawn_blocking(finished).await.unwrap_or(None);
             }
         });
     }
@@ -506,7 +505,7 @@ fn phone_address(headers: &HeaderMap, key: &str) -> String {
     format!("http://{}/{key}/", host_of(headers))
 }
 
-async fn phone_page(headers: HeaderMap, UrlPath(key): UrlPath<String>) -> Response {
+async fn phone_page(State(app): Shared, headers: HeaderMap, UrlPath(key): UrlPath<String>) -> Response {
     let address = phone_address(&headers, &key);
     let link = format!("phonedrop:{address}");
     let link = utf8_percent_encode(&link, NON_ALPHANUMERIC);
@@ -517,6 +516,7 @@ async fn phone_page(headers: HeaderMap, UrlPath(key): UrlPath<String>) -> Respon
         _ => "Phone%20Drop.shortcut",
     };
     let page = PHONE_PAGE.replace("{{name}}", &escaped(&host::name())).replace("{{address}}", &escaped(&address));
+    let page = page.replace("{{place}}", &escaped(&app.inbox.folder.place()));
     Html(page.replace("{{link}}", &link).replace("{{add}}", add)).into_response()
 }
 

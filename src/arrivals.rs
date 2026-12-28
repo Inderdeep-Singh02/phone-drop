@@ -160,9 +160,9 @@ impl Arrivals {
         !std::mem::replace(&mut held.waiting, true)
     }
 
-    /// Shows the messages of phones that are done. True if that is all of them.
-    pub fn finished(&self) -> bool {
-        let (messages, all) = {
+    /// Shows the messages of phones that are done. If there are others, returns when to ask again.
+    pub fn finished(&self) -> Option<Duration> {
+        let (messages, again) = {
             let mut held = self.held();
             let looking = held.seen.is_some_and(|at| at.elapsed() < LOOKING);
             let (bursts, coming) = (std::mem::take(&mut held.bursts), &held.coming);
@@ -172,12 +172,13 @@ impl Arrivals {
             let (done, left): (Vec<_>, Vec<_>) = bursts.into_iter().partition(is_done);
             held.bursts = left;
             held.waiting = !held.bursts.is_empty();
-            (if looking { Vec::new() } else { done }, !held.waiting)
+            let left = held.bursts.iter().map(|burst| QUIET.saturating_sub(burst.last.map_or(QUIET, |last| last.elapsed())));
+            (if looking { Vec::new() } else { done }, left.min().map(|left| left.max(QUIET / 5)))
         };
         if let Some(tell) = self.tell.as_ref().filter(|_| !messages.is_empty() && self.is_on()) {
             messages.iter().flat_map(Burst::messages).for_each(|message| tell(&message));
         }
-        all
+        again
     }
 }
 
@@ -318,20 +319,20 @@ mod tests {
 
         let coming = arrivals.start("a", Some(LARGE));
         assert!(arrivals.arrived("a", Ok(&file("1.jpg"))) && !arrivals.arrived("a", Ok(&file("2.jpg"))));
-        assert!(!arrivals.finished() && said().is_empty(), "it was just now");
+        assert!(arrivals.finished().unwrap() > QUIET / 2 && said().is_empty(), "it was just now");
         later(&arrivals);
-        assert!(!arrivals.finished() && said().is_empty(), "another one is on its way");
+        assert!(arrivals.finished().unwrap() < QUIET / 2 && said().is_empty(), "another one is on its way");
         arrivals.arrived("b", Ok(&text("x", true)));
         later(&arrivals);
-        assert!(!arrivals.finished());
+        assert!(arrivals.finished().is_some());
         assert_eq!(said(), ["Text copied"], "another phone doesn't have to wait");
         coming.more(500);
         drop(coming);
-        assert!(arrivals.finished() && said() == ["2 photos are in Downloads"] && !arrivals.is_anything_coming());
+        assert!(arrivals.finished().is_none() && said() == ["2 photos are in Downloads"] && !arrivals.is_anything_coming());
 
         assert!(arrivals.arrived("a", Err("the laptop's disk is full")), "somebody has to wait for this one again");
         later(&arrivals);
-        assert!(arrivals.finished() && said() == ["Something from your phone wasn't saved"]);
+        assert!(arrivals.finished().is_none() && said() == ["Something from your phone wasn't saved"]);
 
         for (turn_off, look) in [(true, false), (false, true), (false, false)] {
             arrivals.set(!turn_off).unwrap();
@@ -341,7 +342,7 @@ mod tests {
             }
             arrivals.arrived("a", Ok(&file("1.jpg")));
             later(&arrivals);
-            assert!(arrivals.finished() && said().is_empty() == (turn_off || look));
+            assert!(arrivals.finished().is_none() && said().is_empty() == (turn_off || look));
         }
         assert!(!off.exists());
     }

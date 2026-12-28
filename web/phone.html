@@ -30,7 +30,7 @@
 </style>
 </head>
 <body>
-<main>
+<main data-place="{{place}}">
   <h1>{{name}}</h1>
   <p id="news" class="card" role="status" hidden></p>
 
@@ -155,7 +155,7 @@ $('files').onchange = e => busy(async () => {
   for (const [at, file] of files.entries()) {
     say(files.length > 1 ? `Sending ${at + 1} of ${files.length}…` : 'Sending…');
     if (!await send('file', file)) break;
-    if (files.length > 1 && at === files.length - 1) say(files.length + ' files are in Downloads.');
+    if (files.length > 1 && at === files.length - 1) say(files.length + ' files are in ' + document.querySelector('main').dataset.place + '.');
   }
   e.target.value = '';
 });
