@@ -1,47 +1,4 @@
-//! Reads what the Shortcut sends: a form with a text and a file. The upload is a file mapped into
-//! memory, so a long video is never copied into it.
-
-use std::collections::HashMap;
-use std::ops::Range;
-
-use memchr::memmem;
-
-pub struct Part {
-    pub file_name: String,
-    pub kind: String,
-    pub data: Range<usize>,
-}
-
-/// {field: part}
-pub fn parse(body: &[u8], boundary: &str) -> Result<HashMap<String, Part>, String> {
-    let line = [b"--", boundary.as_bytes()].concat();
-    let end_line = [b"\r\n", &line[..]].concat();
-    let end_finder = memmem::Finder::new(&end_line);
-    let mut parts = HashMap::new();
-    let mut at = memmem::find(body, &line);
-    while let Some(position) = at {
-        let start = position + line.len();
-        if body.get(start..start + 2) != Some(b"\r\n") {
-            break;
-        }
-        let end = start + end_finder.find(&body[start..]).ok_or("the upload was cut off")?;
-        if let Some(split) = memmem::find(&body[start..end], b"\r\n\r\n") {
-            let (mut field, mut file_name, mut kind) = (String::new(), String::new(), String::new());
-            for header in String::from_utf8_lossy(&body[start + 2..start + split]).split("\r\n") {
-                let (name, value) = header.split_once(':').unwrap_or((header, ""));
-                if name.trim().eq_ignore_ascii_case("content-disposition") {
-                    field = parameter(value, "name").unwrap_or_default();
-                    file_name = parameter(value, "filename").unwrap_or_default();
-                } else if name.trim().eq_ignore_ascii_case("content-type") {
-                    kind = essence(value);
-                }
-            }
-            parts.insert(field, Part { file_name, kind, data: start + split + 4..end });
-        }
-        at = Some(end + 2);
-    }
-    Ok(parts)
-}
+//! What a form says about its parts. Reading the form itself is in incoming.rs.
 
 /// "Text/Plain; charset=utf-8" is text/plain.
 pub fn essence(kind: &str) -> String {
@@ -95,16 +52,5 @@ mod tests {
         assert_eq!(parameter("multipart/form-data; boundary=abc; x=y", "boundary").as_deref(), Some("abc"));
         assert_eq!(parameter(" form-data; name=\"text\"", "filename"), None);
         assert_eq!(parameter("text/plain", "boundary"), None);
-    }
-
-    #[test]
-    fn data_may_look_like_a_boundary() {
-        let data = b"%PDF\r\n--Boun\r\n\r\n\x00\xff";
-        let body = [b"--Bound\r\nContent-Disposition: form-data; name=\"file\"; filename=\"d.pdf\"\r\nContent-Type: Application/PDF\r\n\r\n", &data[..], b"\r\n--Bound--\r\n"].concat();
-        let parts = parse(&body, "Bound").unwrap();
-        assert_eq!(&body[parts["file"].data.clone()], data);
-        assert_eq!((parts["file"].file_name.as_str(), parts["file"].kind.as_str()), ("d.pdf", "application/pdf"));
-        assert!(parse(&body[..body.len() - 12], "Bound").is_err(), "cut off");
-        assert!(parse(b"", "Bound").unwrap().is_empty());
     }
 }

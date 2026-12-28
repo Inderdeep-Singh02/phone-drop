@@ -30,12 +30,16 @@
 </style>
 </head>
 <body>
-<main>
+<main data-place="{{place}}">
   <h1>{{name}}</h1>
-  <p id="news" class="card" role="status" hidden></p>
+  <div class="card" id="report" hidden>
+    <span id="news" role="status"></span><span id="percent" aria-hidden="true"></span>
+    <button class="button plain" id="again" hidden>Try again</button>
+  </div>
 
   <h2 style="margin-top:0">From the laptop</h2>
   <div id="waiting"></div>
+  <a class="button plain" id="all" href="all/Phone%20Drop.zip" style="margin:0 0 12px" hidden></a>
 
   <h2>To the laptop</h2>
   <div class="card">
@@ -54,6 +58,13 @@
       <a class="button" href="{{link}}">Link this phone</a></div>
     <div class="card"><b>3. Try it once</b><span class="soft">Copy something first. When your phone asks, choose Always Allow. It asks again with your first photo and your first file.<br><br>Do the first ones here or in the Shortcuts app. Started anywhere else, Phone Drop can get stuck waiting for your answer.</span>
       <a class="button" href="shortcuts://run-shortcut?name=Phone%20Drop">Run Phone Drop</a></div>
+  </section>
+
+  <section id="encryption" data-now="{{encrypted}}" hidden>
+    <h2>Encryption</h2>
+    <div class="card" id="can-encrypt"><b>Encrypt what this phone sends and gets</b><span class="soft">For networks that others use too. On iPhone or iPad, once, in three steps.</span>
+      <a class="button plain" href="encrypt">Set it up</a></div>
+    <div class="card" id="is-encrypted"><b>What this phone sends and gets is encrypted</b><span class="soft">To end that, remove this phone on the laptop's page, under Settings. Then, on the phone, open Settings &gt; General &gt; VPN &amp; Device Management, tap Phone Drop on {{name}}, and tap Remove Profile.</span></div>
   </section>
 
   <details id="own"><summary>Make your own Shortcuts instead</summary>
@@ -88,12 +99,13 @@
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e9).toFixed(1) + ' GB';
-let shown = null, off = false;
+const limit = Number('{{limit}}');
+let shown = null, off = false, sending = false, failures = false, rest = [];
 
-function say(text) { $('news').textContent = text || ''; $('news').hidden = !text; }
+function say(text) { $('news').textContent = text || ''; $('percent').textContent = ''; $('again').hidden = true; $('report').hidden = !text; failures = false; rest = []; }
 const done = async id => { await fetch('done/' + id, { method: 'POST' }).catch(() => {}); refresh(); };
 
-// The newer way to copy needs https, which a laptop at home doesn't have.
+// The newer way to copy needs https, which few laptops at home have.
 function copy(text) {
   const box = el('textarea', { className: 'off', value: text, readOnly: true });
   document.body.append(box);
@@ -107,60 +119,96 @@ function copy(text) {
 
 function item(it) {
   if (it.kind === 'text') return el('div', { className: 'card' }, el('pre', { textContent: it.name }),
-    el('button', { className: 'button', textContent: 'Copy', onclick: () => {
+    el('button', { className: 'button', textContent: 'Copy', ariaLabel: 'Copy: ' + it.name.trim().slice(0, 60), onclick: () => {
       if (!copy(it.name)) return say('Your browser didn\'t allow that. Touch and hold the text to copy it.');
       say('Copied.');
       done(it.id);
     } }));
   const address = 'waiting/' + it.id + '/' + encodeURIComponent(it.name);
   const card = el('div', { className: 'card' }, el('b', { textContent: it.name }), el('span', { className: 'soft', textContent: size(it.size) }));
-  if (it.picture) card.append(el('img', { src: address + '?look', alt: it.name }),
-    el('span', { className: 'soft', textContent: 'Touch and hold the photo to save it.' }),
-    el('button', { className: 'button plain', textContent: 'Done', onclick: () => done(it.id) }));
-  else card.append(el('a', { className: 'button', href: address, textContent: 'Download' }));
+  const get = () => el('a', { className: 'button', href: address, textContent: 'Download', ariaLabel: 'Download: ' + it.name });
+  if (!it.picture) card.append(get());
+  else {
+    const photo = [el('img', { src: address + '?look', alt: it.name }),
+      el('span', { className: 'soft', textContent: 'Touch and hold the photo to save it.' }),
+      el('button', { className: 'button plain', textContent: 'Done', ariaLabel: 'Done: ' + it.name, onclick: () => done(it.id) })];
+    photo[0].onerror = () => { photo.forEach(part => part.remove()); card.append(get()); }; // Android can't show an iPhone's photos
+    card.append(...photo);
+  }
   return card;
 }
+
+const lost = 'Can\'t reach the laptop. Is it on, and on the same network?';
+const keeps = () => sending || failures; // what it says about sending is more important
 
 async function refresh() {
   let items;
   try {
     const res = await fetch('box');
-    if (!res.ok) { off = true; return say(await res.text()); }
+    if (!res.ok) { off = true; return keeps() || say(await res.text()); }
     items = await res.json();
-  } catch { off = true; return say('Can\'t reach the laptop. Is it on, and on the same network?'); }
-  if (off) { off = false; say(''); }
+  } catch { off = true; return keeps() || say(lost); }
+  if (off) { off = false; keeps() || say(''); }
   const now = JSON.stringify(items);
   if (now === shown) return;
   shown = now;
   $('waiting').replaceChildren(...items.length ? items.map(item)
     : [el('p', { className: 'soft', textContent: 'Nothing is waiting. Add something on the laptop, under Send to phone.' })]);
+  const files = items.filter(it => it.kind !== 'text');
+  $('all').hidden = files.length < 2;
+  $('all').textContent = `Download all ${files.length} as a ZIP file (${size(files.reduce((sum, it) => sum + it.size, 0))})`;
 }
 
-async function send(name, value) {
-  const form = new FormData();
+// Not with fetch, because that doesn't say how far it is. `answer` is null if there was none.
+const send = (name, value, progress = () => {}) => new Promise(done => {
+  const form = new FormData(), call = new XMLHttpRequest();
   form.append(name, value);
-  const res = await fetch('send', { method: 'POST', body: form }).catch(() => null);
-  say(res ? await res.text() : 'Not sent. Can\'t reach the laptop.');
-  return !!res && res.ok;
-}
-async function busy(work) {
-  $('send').disabled = $('pick').disabled = true;
-  await work();
-  $('send').disabled = $('pick').disabled = false;
-}
-$('send').onclick = () => { const text = $('text').value; if (text.trim()) busy(async () => { if (await send('text', text)) $('text').value = ''; }); };
-$('pick').onclick = () => $('files').click();
-$('files').onchange = e => busy(async () => {
-  const files = [...e.target.files];
-  for (const [at, file] of files.entries()) {
-    say(files.length > 1 ? `Sending ${at + 1} of ${files.length}…` : 'Sending…');
-    if (!await send('file', file)) break;
-    if (files.length > 1 && at === files.length - 1) say(files.length + ' files are in Downloads.');
-  }
-  e.target.value = '';
+  call.open('POST', 'send');
+  call.upload.onprogress = e => progress(e.loaded / e.total);
+  call.onload = () => done({ ok: call.status === 200, answer: call.responseText });
+  call.onerror = () => done({ ok: false, answer: null });
+  call.send(form);
 });
+async function busy(work) {
+  sending = $('send').disabled = $('pick').disabled = $('again').disabled = true;
+  await work();
+  sending = $('send').disabled = $('pick').disabled = $('again').disabled = false;
+}
+$('send').onclick = () => { const text = $('text').value; if (text.trim()) busy(async () => {
+  const { ok, answer } = await send('text', text);
+  say(answer ?? 'Not sent. ' + lost);
+  if (ok) $('text').value = '';
+}); };
+
+// One that fails doesn't keep the others back.
+const sendFiles = files => busy(async () => {
+  const failed = [], many = files.length > 1;
+  let last = '', gone = false;
+  for (const [at, file] of files.entries()) {
+    if (gone) { failed.push([file, '']); continue; }
+    say(many ? `Sending ${at + 1} of ${files.length}…` : 'Sending…');
+    const { ok, answer } = file.size > limit ? { answer: `Not sent: it is larger than ${Math.floor(limit / 2 ** 30)} GB.` }
+      : await send('file', file, part => $('percent').textContent = ` ${Math.floor(part * 100)}%`);
+    last = answer ?? 'Not sent. ' + lost;
+    if (!ok) failed.push([file, answer ? ` (${answer.replace(/^Not sent: |\.$/g, '')})` : '']);
+    gone = answer === null && !await fetch('box').catch(() => null);
+  }
+  const names = failed.slice(0, 5).map(([file, why]) => file.name + why).join(', ') + (failed.length > 5 ? ` and ${failed.length - 5} more` : '');
+  say(!many ? last : !failed.length ? `${files.length} files are in ${document.querySelector('main').dataset.place}.`
+    : `${files.length - failed.length} of ${files.length} sent. Not sent: ${names}.${gone ? ' ' + lost : ''}`);
+  failures = failed.length > 0;
+  rest = failed.map(([file]) => file).filter(file => file.size <= limit);
+  $('again').hidden = !rest.length;
+});
+$('again').onclick = () => sendFiles(rest);
+$('pick').onclick = () => $('files').click();
+$('files').onchange = async e => { await sendFiles([...e.target.files]); e.target.value = ''; };
 $('shortcut').hidden = !$('add').getAttribute('href');
 $('own').open = $('shortcut').hidden;
+const encrypted = $('encryption').dataset.now;
+$('encryption').hidden = !encrypted;
+$('can-encrypt').hidden = encrypted === 'yes';
+$('is-encrypted').hidden = encrypted !== 'yes';
 if (!$('add').getAttribute('href').startsWith('https:')) { // the file: Safari numbers it when there is an older one
   $('how').textContent = 'Tap Download, open it from Safari\'s downloads, and tap Add Shortcut. Then come back here.';
   $('renamed').hidden = false;

@@ -81,7 +81,7 @@ pub fn get() -> Result<Copied> {
     }
     // Before the picture: spreadsheets copy both, and mean the text.
     if let Some(bytes) = held.bytes(UNICODE_TEXT) {
-        let letters: Vec<u16> = bytes.chunks_exact(2).map(|two| u16::from_le_bytes([two[0], two[1]])).take_while(|&letter| letter != 0).collect();
+        let letters: Vec<u16> = bytes.as_chunks().0.iter().map(|&two| u16::from_le_bytes(two)).take_while(|&letter| letter != 0).collect();
         let text = String::from_utf16_lossy(&letters).replace("\r\n", "\n");
         if !text.trim().is_empty() {
             return Ok(Copied::Text(text));
@@ -133,13 +133,16 @@ fn set(formats: &[(u32, Vec<u8>)]) -> Result<()> {
 }
 
 pub fn set_text(text: &str) -> Result<()> {
-    let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-    let bytes = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
-    set(&[(UNICODE_TEXT, bytes)])
+    set(&[as_unicode(text)])
 }
 
-/// Files paste into Explorer and chat apps; a single picture also pastes as a picture.
-pub fn set_files(paths: &[PathBuf]) -> Result<()> {
+fn as_unicode(text: &str) -> (u32, Vec<u8>) {
+    let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+    (UNICODE_TEXT, text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect())
+}
+
+/// Files paste into Explorer and chat apps; a single picture also pastes as a picture, and `text` as text.
+pub fn set_files(paths: &[PathBuf], text: Option<&str>) -> Result<()> {
     let mut list = Vec::new();
     list.extend(20u32.to_le_bytes()); // where the names start
     list.extend([0; 12]);
@@ -149,6 +152,7 @@ pub fn set_files(paths: &[PathBuf]) -> Result<()> {
     }
     list.extend([0, 0]);
     let mut formats = vec![(FILES, list)];
+    formats.extend(text.map(as_unicode));
     if let [path] = paths
         && picture::is_shown(path)
         && let Ok(bitmap) = picture::as_dib(path)

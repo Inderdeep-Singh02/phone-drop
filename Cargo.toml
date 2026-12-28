@@ -12,26 +12,32 @@ path = "src/main.rs"
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+crc32fast = "1"
 ed25519-compact = { version = "2.6.1", default-features = false, features = ["std"] }
+hyper = { version = "1.13", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["service", "tokio"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 memchr = "2"
-memmap2 = "0.9"
 percent-encoding = "2"
-png = "0.18"
 qrcodegen = "1.8.0"
+rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 tokio = { version = "1.55.0", features = ["rt", "net", "sync", "time", "macros", "fs", "io-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
 tray-icon = "0.28.0"
 windows = { version = "0.101.0", features = [
-    "Data_Xml_Dom", "Foundation", "Graphics_Imaging", "Storage", "Storage_FileProperties", "Storage_Streams", "Win32_Foundation",
+    "Data_Xml_Dom", "Foundation", "Foundation_Collections", "Graphics_Imaging", "Storage", "Storage_FileProperties", "Storage_Streams", "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WindowsFirewall",
     "Win32_Networking_NetworkListManager", "Win32_Networking_WinHttp", "Win32_Networking_WinSock", "Win32_Security",
     "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange",
-    "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry",
-    "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_HiDpi",
-    "UI_Notifications", "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_LibraryLoader", "Win32_System_Memory",
+    "Win32_System_Ole", "Win32_System_Power", "Win32_System_Registry", "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time", "Win32_System_Variant",
+    "Win32_System_WindowsProgramming", "Win32_UI_HiDpi", "UI_Notifications", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Wdk_System_SystemInformation",
 ] }
 
 [build-dependencies]

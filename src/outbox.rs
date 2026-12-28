@@ -1,15 +1,19 @@
 //! The "Send to phone" box: what is waiting for the phone to collect.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::host;
+use crate::{host, photos};
 
 /// Seconds until something nobody collected is thrown away.
 const KEPT: f64 = 60.0 * 60.0;
+/// Seconds in which something collected can be fetched once more. Some browsers on Android ask twice, and
+/// people try again when a download failed.
+const ONCE_MORE: f64 = 10.0 * 60.0;
 const LIST: &str = "list.json";
 
 #[derive(Serialize, Clone, Debug)]
@@ -23,19 +27,31 @@ pub struct Waiting {
     pub size: u64,
     /// When the phone collected it.
     pub collected: Option<f64>,
+    /// The phone that did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// The only phone that gets it. Without one, it is for whichever comes first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
     #[serde(skip)]
     pub path: Option<PathBuf>,
+    /// The parts a phone has, in order. A browser may fetch a large file in several.
+    #[serde(skip)]
+    had: Vec<Range<u64>>,
+    /// Others hold it too while a phone is downloading it.
+    #[serde(skip)]
+    pub in_use: Arc<()>,
+}
+
+impl Waiting {
+    fn is_for(&self, phone: &str) -> bool {
+        self.to.as_ref().is_none_or(|to| to == phone)
+    }
 }
 
 pub struct Outbox {
     folder: PathBuf,
     items: Mutex<Vec<Waiting>>,
-}
-
-/// What the Photos app takes. Everything else goes to Files.
-fn is_for_photos(name: &str) -> bool {
-    let ending = Path::new(name).extension().and_then(|ending| ending.to_str()).unwrap_or("").to_ascii_lowercase();
-    ["jpg", "jpeg", "png", "gif", "heic", "heif", "webp", "tif", "tiff", "dng", "mov", "mp4", "m4v"].contains(&&*ending)
 }
 
 /// One row of what `keep` wrote.
@@ -45,7 +61,8 @@ fn read(row: &Value, folder: &Path) -> Option<Waiting> {
     let path = (kind != "text").then(|| folder.join(&id));
     let there = id.bytes().all(|letter| letter.is_ascii_hexdigit()) && path.as_ref().is_none_or(|path| path.is_file());
     let (at, size, collected) = (row["at"].as_f64()?, row["size"].as_u64()?, row["collected"].as_f64());
-    there.then_some(Waiting { id, at, kind, name, size, collected, path })
+    let phone = |field: &str| row[field].as_str().map(String::from);
+    there.then(|| Waiting { id, at, kind, name, size, collected, by: phone("by"), to: phone("to"), path, had: Vec::new(), in_use: Arc::default() })
 }
 
 fn many(count: usize, one: &str) -> String {
@@ -76,30 +93,32 @@ impl Outbox {
         let _ = std::fs::remove_file(self.folder.join(LIST));
     }
 
-    pub fn add_text(&self, text: &str) -> std::io::Result<()> {
-        let (name, size) = (text.to_string(), text.len() as u64);
-        self.add(Waiting { id: host::random_id()?, at: host::now(), kind: "text", name, size, collected: None, path: None })
+    pub fn add_text(&self, text: &str, to: Option<String>) -> std::io::Result<()> {
+        self.add("text", text, text.len() as u64, None, to)
     }
 
     /// Takes over a finished upload.
-    pub fn add_file(&self, name: &str, from: &Path) -> std::io::Result<()> {
-        let id = host::random_id()?;
-        let (size, path) = (from.metadata()?.len(), self.folder.join(&id));
-        std::fs::rename(from, &path)?;
-        let kind = if is_for_photos(name) { "photo" } else { "file" };
-        self.add(Waiting { id, at: host::now(), kind, name: name.into(), size, collected: None, path: Some(path) })
+    pub fn add_file(&self, name: &str, from: &Path, to: Option<String>) -> std::io::Result<()> {
+        let kind = if photos::takes(name, from) { "photo" } else { "file" };
+        self.add(kind, name, from.metadata()?.len(), Some(from), to)
     }
 
-    fn add(&self, item: Waiting) -> std::io::Result<()> {
+    fn add(&self, kind: &'static str, name: &str, size: u64, from: Option<&Path>, to: Option<String>) -> std::io::Result<()> {
+        let id = host::random_id()?;
+        let path = from.map(|_| self.folder.join(&id));
+        if let (Some(from), Some(path)) = (from, &path) {
+            std::fs::rename(from, path)?;
+        }
+        let item = Waiting { id, at: host::now(), kind, name: name.into(), size, collected: None, by: None, to, path, had: Vec::new(), in_use: Arc::default() };
         self.items.lock().unwrap().push(item);
         Ok(())
     }
 
-    /// Newest first, without what has been here too long.
+    /// Newest first, without what has been here too long. Nothing goes while a phone is downloading it.
     pub fn rows(&self) -> Vec<Waiting> {
         let mut items = self.items.lock().unwrap();
         let now = host::now();
-        items.retain(|item| now - item.at < KEPT || !gone(item));
+        items.retain(|item| now - item.at < KEPT || Arc::strong_count(&item.in_use) > 1 || !gone(item));
         items.iter().rev().cloned().collect()
     }
 
@@ -107,27 +126,53 @@ impl Outbox {
         self.items.lock().unwrap().retain(|item| item.id != id || !gone(item));
     }
 
-    pub fn send_again(&self, id: &str) {
+    pub fn send_again(&self, id: &str, to: Option<String>) {
         if let Some(item) = self.items.lock().unwrap().iter_mut().find(|item| item.id == id) {
-            (item.collected, item.at) = (None, host::now());
+            (item.collected, item.by, item.to, item.at) = (None, None, to, host::now());
+            item.had.clear();
         }
     }
 
-    pub fn collected(&self, ids: &[String]) {
-        for item in self.items.lock().unwrap().iter_mut().filter(|item| ids.contains(&item.id)) {
-            item.collected = Some(host::now());
+    pub fn collected(&self, ids: &[String], by: &str) {
+        for item in self.items.lock().unwrap().iter_mut().filter(|item| ids.contains(&item.id) && item.is_for(by)) {
+            (item.collected, item.by) = (Some(host::now()), Some(by.into()));
         }
     }
 
-    /// Something the phone may still collect.
-    pub fn find(&self, id: &str) -> Option<Waiting> {
-        self.rows().into_iter().find(|item| item.id == id && item.collected.is_none())
+    /// Part of it went to a phone. It counts as collected once that phone has all of it.
+    pub fn had(&self, id: &str, part: Range<u64>, by: &str) {
+        let whole = {
+            let mut items = self.items.lock().unwrap();
+            let Some(item) = items.iter_mut().find(|item| item.id == id) else { return };
+            item.had.insert(item.had.partition_point(|had| had.start < part.start), part);
+            item.had.iter().fold(0, |end, part| if part.start <= end { end.max(part.end) } else { end }) >= item.size
+        };
+        if whole {
+            self.collected(&[id.into()], by);
+        }
+    }
+
+    /// After a phone was taken off the list, what waited for it is for any other.
+    pub fn for_any_instead(&self, phone: &str) {
+        self.items.lock().unwrap().iter_mut().filter(|item| item.to.as_deref() == Some(phone)).for_each(|item| item.to = None);
+    }
+
+    /// What this phone may collect, newest first.
+    pub fn waiting_for(&self, phone: &str) -> Vec<Waiting> {
+        let mut items = self.rows();
+        items.retain(|item| item.collected.is_none() && item.is_for(phone));
+        items
+    }
+
+    /// The same for one thing. It can be fetched again for a while.
+    pub fn find(&self, id: &str, phone: &str) -> Option<Waiting> {
+        let still = |item: &Waiting| item.collected.is_none_or(|at| host::now() - at < ONCE_MORE);
+        self.rows().into_iter().find(|item| item.id == id && item.is_for(phone) && still(item))
     }
 
     /// What the Shortcut asks when something is waiting.
-    pub fn question(&self) -> Option<String> {
-        let mut items = self.rows();
-        items.retain(|item| item.collected.is_none());
+    pub fn question(&self, phone: &str) -> Option<String> {
+        let items = self.waiting_for(phone);
         let newest = items.first()?;
         let name = if newest.kind == "text" { "Text" } else { &newest.name };
         Some(match items.len() {
@@ -138,10 +183,9 @@ impl Outbox {
 
     /// What the Shortcut gets when it collects, and which texts are in there. `address` leads to one item.
     /// Photos can also come as files.
-    pub fn list(&self, address: impl Fn(&Waiting) -> String, photos_apart: bool) -> (Value, Vec<String>) {
-        let mut items = self.rows();
+    pub fn list(&self, phone: &str, address: impl Fn(&Waiting) -> String, photos_apart: bool) -> (Value, Vec<String>) {
+        let mut items = self.waiting_for(phone);
         items.reverse();
-        items.retain(|item| item.collected.is_none());
         if !photos_apart {
             items.iter_mut().filter(|item| item.kind == "photo").for_each(|item| item.kind = "file");
         }
@@ -181,45 +225,88 @@ fn gone(item: &Waiting) -> bool {
 mod tests {
     use super::*;
 
+    /// The least that is a video.
+    const MOVIE: &[u8] = b"\0\0\0\x5cmoov\0\0\0\x54trak\0\0\0\x4cmdia\0\0\0\x14hdlr\0\0\0\0\0\0\0\0vide\0\0\0\x30minf\0\0\0\x28stbl\0\0\0\x20stsd\0\0\0\0\0\0\0\x01\0\0\0\x10avc1\0\0\0\0\0\0\0\0";
+
     #[test]
     fn the_shortcut_gets_each_thing_once_and_in_order() {
         let data = std::env::temp_dir().join(format!("phone_drop_{}", host::random_id().unwrap()));
         let outbox = Outbox::open(&data).unwrap();
         let address = |item: &Waiting| item.name.clone();
-        let (answer, texts) = outbox.list(address, true);
+        let (answer, texts) = outbox.list("mine", address, true);
         assert!(answer.get("text").is_none() && texts.is_empty() && answer["message"].as_str().unwrap().starts_with("Nothing"));
 
-        assert_eq!(outbox.question(), None);
-        outbox.add_text("one").unwrap();
-        assert_eq!(outbox.question().unwrap(), "Text is waiting on the laptop.");
-        outbox.add_text("two").unwrap();
+        assert_eq!(outbox.question("mine"), None);
+        outbox.add_text("one", None).unwrap();
+        assert_eq!(outbox.question("mine").unwrap(), "Text is waiting on the laptop.");
+        outbox.add_text("two", None).unwrap();
         for name in ["a.JPG", "b.mov", "c.pdf"] {
-            std::fs::write(data.join("upload"), name).unwrap();
-            outbox.add_file(name, &data.join("upload")).unwrap();
+            std::fs::write(data.join("upload"), if name == "b.mov" { MOVIE } else { b"\xff\xd8\xff" }).unwrap();
+            outbox.add_file(name, &data.join("upload"), None).unwrap();
         }
-        let (answer, _) = outbox.list(address, false);
+        let (answer, _) = outbox.list("mine", address, false);
         assert_eq!((&answer["photos"], &answer["files"]), (&json!([]), &json!(["a.JPG", "b.mov", "c.pdf"])));
         assert_eq!(answer["message"], "The text is ready to paste. Saved 3 files.");
-        let (answer, texts) = outbox.list(address, true);
+        let (answer, texts) = outbox.list("mine", address, true);
         assert_eq!(answer["text"], "one\ntwo");
         assert_eq!(answer["photos"], json!(["a.JPG", "b.mov"]));
         assert_eq!(answer["files"], json!([{ "name": "c.pdf", "address": "c.pdf" }]));
         assert_eq!(answer["message"], "The text is ready to paste. Added 2 items to Photos. Saved 1 file in the Phone Drop folder in Files.");
 
-        assert_eq!(outbox.question().unwrap(), "c.pdf and 4 more are waiting on the laptop.");
+        assert_eq!(outbox.question("mine").unwrap(), "c.pdf and 4 more are waiting on the laptop.");
 
-        outbox.collected(&texts);
-        assert!(outbox.list(address, true).0.get("text").is_none());
-        assert!(outbox.find(&texts[0]).is_none(), "collected things can't be fetched again");
-        outbox.send_again(&texts[0]);
-        assert_eq!(outbox.list(address, true).0["text"], "one");
+        outbox.collected(&texts, "mine");
+        assert!(outbox.list("mine", address, true).0.get("text").is_none());
+        assert!(outbox.find(&texts[0], "mine").is_some(), "its browser may ask again");
+        outbox.items.lock().unwrap().iter_mut().for_each(|item| item.collected = item.collected.map(|at| at - ONCE_MORE));
+        assert!(outbox.find(&texts[0], "mine").is_none(), "but not much later");
+        outbox.send_again(&texts[0], None);
+        assert_eq!(outbox.list("mine", address, true).0["text"], "one");
 
         let photo = outbox.rows().into_iter().find(|item| item.name == "a.JPG").unwrap();
         outbox.remove(&photo.id);
         assert!(!photo.path.unwrap().exists());
-        let old = outbox.rows()[0].clone();
+        let downloading = outbox.rows()[0].clone();
         outbox.items.lock().unwrap().iter_mut().for_each(|item| item.at -= KEPT);
-        assert!(outbox.rows().is_empty() && !old.path.unwrap().exists(), "nobody came for it");
+        let path = downloading.path.clone().unwrap();
+        assert!(outbox.rows().len() == 1 && path.exists(), "a phone is downloading it");
+        drop(downloading);
+        assert!(outbox.rows().is_empty() && !path.exists(), "nobody came for it");
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_phone_gets_what_is_for_it_or_for_any() {
+        let data = std::env::temp_dir().join(format!("phonedrop-outbox-to-{}", std::process::id()));
+        let outbox = Outbox::open(&data).unwrap();
+        outbox.add_text("any", None).unwrap();
+        outbox.add_text("for one", Some("one".into())).unwrap();
+        let names = |phone: &str| outbox.waiting_for(phone).into_iter().map(|item| item.name).collect::<Vec<_>>();
+        assert_eq!((names("one"), names("other")), (vec!["for one".into(), "any".into()], vec!["any".to_string()]));
+        let id = outbox.rows()[0].id.clone();
+        assert!(outbox.find(&id, "other").is_none() && outbox.find(&id, "one").is_some());
+        outbox.collected(std::slice::from_ref(&id), "other");
+        assert!(outbox.rows()[0].collected.is_none(), "it isn't theirs");
+        outbox.for_any_instead("one");
+        assert_eq!(names("other").len(), 2, "the phone was taken off the list");
+        outbox.collected(std::slice::from_ref(&id), "other");
+        assert_eq!(outbox.rows()[0].by.as_deref(), Some("other"));
+        outbox.send_again(&id, Some("one".into()));
+        assert!(outbox.rows()[0].by.is_none() && names("other") == ["any"]);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_collected_once_all_its_parts_are() {
+        let data = std::env::temp_dir().join(format!("phonedrop-outbox-had-{}", std::process::id()));
+        let outbox = Outbox::open(&data).unwrap();
+        std::fs::write(data.join("upload"), [0; 100]).unwrap();
+        outbox.add_file("a.bin", &data.join("upload"), None).unwrap();
+        let id = outbox.rows()[0].id.clone();
+        for (part, whole) in [(0..40, false), (70..100, false), (0..40, false), (35..70, true)] {
+            outbox.had(&id, part, "mine");
+            assert_eq!(outbox.rows()[0].collected.is_some(), whole);
+        }
         std::fs::remove_dir_all(data).unwrap();
     }
 
@@ -228,8 +315,8 @@ mod tests {
         let data = std::env::temp_dir().join(format!("phonedrop-outbox-{}", std::process::id()));
         let before = Outbox::open(&data).unwrap();
         std::fs::write(data.join("plan"), "plan").unwrap();
-        before.add_text("hello").unwrap();
-        before.add_file("Plan.pdf", &data.join("plan")).unwrap();
+        before.add_text("hello", Some("mine".into())).unwrap();
+        before.add_file("Plan.pdf", &data.join("plan"), None).unwrap();
         let rows = |outbox: &Outbox| serde_json::to_string(&outbox.rows()).unwrap();
         let expected = rows(&before);
         before.keep().unwrap();
