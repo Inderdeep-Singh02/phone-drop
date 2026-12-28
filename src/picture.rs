@@ -2,6 +2,7 @@
 //! HEVC extensions are there, which most laptops have.
 
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use windows::Foundation::Collections::IIterable;
@@ -9,11 +10,17 @@ use windows::Foundation::{AsyncStatus, IAsyncAction, IAsyncOperation, PropertyTy
 use windows::Graphics::Imaging::*;
 use windows::Storage::{FileAccessMode, StorageFile};
 use windows::Win32::Foundation::E_ABORT;
-use windows::core::{Error, GUID, HSTRING, Result, RuntimeType, h};
+use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::core::{Error, GUID, HSTRING, PCWSTR, Result, RuntimeType, h, w};
 
 use crate::journal::log;
 
 const PATIENCE: Duration = Duration::from_secs(60);
+/// The largest an iPhone takes are panoramas with about 63 million. A small file can claim to have far more,
+/// and each needs up to seven bytes of memory.
+const MOST_PIXELS: u64 = 80_000_000;
+/// One at a time, however many arrive together.
+static ONE: Mutex<()> = Mutex::new(());
 
 /// The kind of picture, from its first bytes. Names can be wrong.
 pub fn kind(data: &[u8]) -> Option<&'static str> {
@@ -72,8 +79,20 @@ fn file(path: &Path) -> Result<StorageFile> {
     finish(StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?)
 }
 
+/// Microsoft's decoders for HEIC and the like look for these next to this program first, whatever
+/// host::trust_only_windows says. If Windows' own are there already, they take those.
+const DECODERS_NEED: [PCWSTR; 5] = [w!("d2d1.dll"), w!("d3d11.dll"), w!("dxgi.dll"), w!("mfplat.dll"), w!("mscms.dll")];
+
 fn decoder(path: &Path) -> Result<BitmapDecoder> {
+    for library in DECODERS_NEED {
+        let _ = unsafe { LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    }
     finish(BitmapDecoder::CreateAsync(&finish(file(path)?.OpenAsync(FileAccessMode::Read)?)?)?)
+}
+
+fn not_too_large(picture: &BitmapDecoder) -> Result<()> {
+    let pixels = picture.PixelWidth()? as u64 * picture.PixelHeight()? as u64;
+    if pixels > MOST_PIXELS { Err(Error::new(E_ABORT, "it has too many pixels")) } else { Ok(()) }
 }
 
 /// What to keep of what the camera wrote into a photo.
@@ -88,6 +107,8 @@ enum Details {
 /// An iPhone photo as a JPG that opens anywhere: upright, and in standard instead of wide colour. When,
 /// where and with what it was taken stays in it.
 pub fn heic_to_jpg(from: &Path, to: &Path) -> Result<()> {
+    let _one = ONE.lock();
+    not_too_large(&decoder(from)?)?;
     let with = |details| convert(from, to, BitmapEncoder::JpegEncoderId()?, details);
     with(Details::All).or_else(|_| with(Details::Main)).or_else(|error| {
         // Better a photo without its date than none.
@@ -148,7 +169,9 @@ fn copy_details(from: &BitmapDecoder, to: &BitmapEncoder, bitmap: &SoftwareBitma
 
 /// The picture as the clipboard wants it: 24 bits a pixel, bottom row first, on white.
 pub fn as_dib(path: &Path) -> Result<Vec<u8>> {
+    let _one = ONE.lock();
     let decoder = decoder(path)?;
+    not_too_large(&decoder)?;
     let (width, height) = (decoder.OrientedPixelWidth()? as usize, decoder.OrientedPixelHeight()? as usize);
     let pixels = finish(decoder.GetPixelDataTransformedAsync(
         BitmapPixelFormat::Bgra8,
@@ -177,4 +200,35 @@ pub fn as_dib(path: &Path) -> Result<Vec<u8>> {
         dib.resize(start + row, 0);
     }
     Ok(dib)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A white PNG of 64 x 32 that says it has this many pixels.
+    fn white(path: &Path, width: u32, height: u32) {
+        let lines = [[0, 255, 255, 255, 255, 255, 255, 255, 255]; 32].concat();
+        let (one, two) = lines.iter().fold((1, 0), |(one, two), &byte| ((one + byte as u32) % 65521, (two + one + byte as u32) % 65521));
+        let size = lines.len() as u16;
+        let packed = [&[0x78, 1, 1][..], &size.to_le_bytes(), &(!size).to_le_bytes(), &lines, &(two << 16 | one).to_be_bytes()].concat();
+        let head = [&width.to_be_bytes()[..], &height.to_be_bytes(), &[1, 0, 0, 0, 0]].concat();
+        let part = |kind: &[u8], data: &[u8]| {
+            let named = [kind, data].concat();
+            [&(data.len() as u32).to_be_bytes()[..], &named, &crc32fast::hash(&named).to_be_bytes()].concat()
+        };
+        let picture = [b"\x89PNG\r\n\x1a\n".to_vec(), part(b"IHDR", &head), part(b"IDAT", &packed), part(b"IEND", b"")].concat();
+        std::fs::write(path, picture).unwrap();
+    }
+
+    #[test]
+    fn small_files_with_huge_pictures_stay_files() {
+        let path = std::env::temp_dir().join(format!("phonedrop_test_{}.png", std::process::id()));
+        white(&path, 64, 32);
+        assert_eq!(as_dib(&path).unwrap().len(), 40 + 64 * 32 * 3);
+        white(&path, 30_000, 30_000);
+        let (small, large) = (as_dib(&path), heic_to_jpg(&path, &path.with_extension("jpg")));
+        std::fs::remove_file(&path).unwrap();
+        assert!([small.err(), large.err()].iter().all(|why| why.as_ref().unwrap().message().contains("too many pixels")));
+    }
 }

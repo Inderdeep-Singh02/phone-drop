@@ -1,3 +1,5 @@
 # Everything inside the exe, so it also runs on a PC without the Microsoft runtime files.
+# And libraries only from Windows' own folder (0x800), never from the one the exe is in: that may be
+# Downloads, where anything can land. See also assets/PhoneDrop.manifest and host::trust_only_windows.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]

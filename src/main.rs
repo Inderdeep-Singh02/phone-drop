@@ -9,6 +9,7 @@ mod clipboard;
 mod fetch;
 mod firewall;
 mod folder;
+mod guests;
 mod here;
 mod host;
 mod inbox;
@@ -24,6 +25,7 @@ mod photos;
 mod picture;
 mod places;
 mod ports;
+mod room;
 mod send;
 mod server;
 mod update;
@@ -70,6 +72,7 @@ fn arguments_after_update(arguments: &[String]) -> Vec<String> {
 }
 
 fn main() {
+    host::trust_only_windows(); // first, and also for the copy with administrator rights
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let has = |name: &str| arguments.iter().any(|argument| argument == name);
     let after = |name: &str| arguments.iter().skip_while(|argument| *argument != name).nth(1);
@@ -173,7 +176,7 @@ fn main() {
     };
 
     // If it starts by itself, keep that working after the program was moved to another folder.
-    if autostart::is_on() {
+    if for_real && autostart::is_on() {
         let _ = autostart::set(true);
     }
 

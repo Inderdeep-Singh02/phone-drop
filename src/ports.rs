@@ -83,7 +83,8 @@ impl Ports {
     }
 
     pub fn page(&self) -> String {
-        format!("http://localhost:{}", self.of_page())
+        // Not "localhost": another program can sit on ::1, which browsers try first for that name.
+        format!("http://127.0.0.1:{}", self.of_page())
     }
 
     /// One that is free now and probably stays so.
@@ -220,7 +221,7 @@ mod tests {
         let ports = Ports::new(&data, USUAL);
         assert_eq!((ports.for_phones(), ports.of_page()), (USUAL, USUAL));
         ports.set_of_page(5000).unwrap();
-        assert_eq!((ports.for_phones(), ports.page()), (USUAL, "http://localhost:5000".into()));
+        assert_eq!((ports.for_phones(), ports.page()), (USUAL, "http://127.0.0.1:5000".into()));
         ports.move_phones(6000, 5000).unwrap();
         assert_eq!((ports.for_phones(), ports.of_page()), (6000, 5000));
         ports.set_of_page(6000).unwrap();

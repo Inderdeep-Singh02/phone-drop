@@ -15,7 +15,9 @@ class App:
                 s.req("GET","/")
                 if approved: s.req("GET","/",addr=PHONE)
                 break
-            except OSError: time.sleep(.05)
+            except OSError:
+                if s.p.poll() is not None: raise SystemExit(f"it ended right away ({s.p.returncode})")
+                time.sleep(.05)
         else: raise SystemExit("server did not start")
         s.key=s.link() if approved else None
     def code(s): return scan(s.req("GET","/code.svg")[1].decode()).split("/")[3]  # what the camera sees

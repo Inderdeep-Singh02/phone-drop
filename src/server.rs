@@ -19,13 +19,12 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, BodyDataStream, Bytes};
-use axum::extract::connect_info::Connected;
 use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use axum::serve::{IncomingStream, Listener};
+use axum::serve::Listener;
 use futures_util::StreamExt;
 use futures_util::stream::unfold;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -49,9 +48,10 @@ use crate::outbox::{Outbox, Waiting};
 use crate::phones::{Phones, name_of};
 use crate::places::Places;
 use crate::ports::{Ports, Taken};
+use crate::room::{Kept, Room};
 use crate::update::{Tell, Updates};
 use crate::zip::{self, Zip};
-use crate::{arrivals, autostart, firewall, here, host, picture, ports};
+use crate::{arrivals, autostart, firewall, guests, here, host, picture, ports};
 
 pub const LARGEST: u64 = 5 << 30;
 /// Never fill the disk completely.
@@ -195,6 +195,7 @@ pub struct App {
     pub inbox: Inbox,
     arrivals: Arrivals,
     outbox: Outbox,
+    room: Room,
     now: Mutex<Now>,
     sites: tokio::sync::Mutex<HashMap<Place, Site>>,
     look_again: Notify,
@@ -278,6 +279,7 @@ impl App {
             inbox,
             arrivals,
             outbox,
+            room: Room::default(),
             now: Mutex::new(now),
             sites: Default::default(),
             look_again: Notify::new(),
@@ -536,7 +538,7 @@ impl App {
         let upload = Upload(self.data.join("tmp").join(id));
         let failed = |error: std::io::Error| format!("the laptop can't save it: {error}");
         let mut file = tokio::fs::File::create_new(&upload.0).await.map_err(failed)?;
-        let mut coming = Pouring::start(headers, body, &self.data)?;
+        let mut coming = Pouring::start(headers, body, &self.data, &self.room)?;
         while let Some(part) = coming.next().await? {
             file.write_all(&part).await.map_err(failed)?;
         }
@@ -548,7 +550,7 @@ impl App {
     async fn take_in(&self, headers: &HeaderMap, body: Body, on_its_way: &OnItsWay<'_>) -> Result<Incoming, String> {
         let kind = headers.get(header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok()).unwrap_or("");
         let folder = &self.inbox.folder;
-        let mut coming = Pouring::start(headers, body, &folder.path()).inspect_err(|why| folder.has_trouble(why))?;
+        let mut coming = Pouring::start(headers, body, &folder.path(), &self.room).inspect_err(|why| folder.has_trouble(why))?;
         let mut incoming = Incoming::new(kind)?;
         while let Some(part) = coming.next().await? {
             on_its_way.more(part.len());
@@ -582,14 +584,15 @@ impl App {
     }
 }
 
-/// Room for this much, and never the last of it. If not, says so.
-fn check_room(size: u64, free: u64) -> Result<(), String> {
+/// Room for this much, next to what other uploads were promised, and never the last of it. If not, says so.
+fn room_for(size: u64, free: u64, room: &Room) -> Result<Kept, String> {
     if size > LARGEST {
         return Err("it is larger than 5 GB".into());
     }
     // A few words don't fill a disk.
     let spare = if size < 1 << 20 { SPARE / 10 } else { SPARE };
-    if free < size + spare { Err("the laptop does not have enough free space".into()) } else { Ok(()) }
+    let kept = if free < spare { None } else { room.keep(size, free - spare) };
+    kept.ok_or("the laptop does not have enough free space".into())
 }
 
 /// An upload, piece by piece.
@@ -597,6 +600,8 @@ struct Pouring {
     /// None once it ended.
     body: Option<BodyDataStream>,
     folder: PathBuf,
+    room: Room,
+    kept: Kept,
     announced: bool,
     size: u64,
     checked: u64,
@@ -607,10 +612,18 @@ fn announced_size(headers: &HeaderMap) -> Option<u64> {
 }
 
 impl Pouring {
-    fn start(headers: &HeaderMap, body: Body, folder: &Path) -> Result<Self, String> {
-        let size = announced_size(headers);
-        let new = Self { body: Some(body.into_data_stream()), folder: folder.into(), announced: size.is_some(), size: 0, checked: 0 };
-        check_room(size.unwrap_or(0), host::free_space(folder)).map(|()| new)
+    fn start(headers: &HeaderMap, body: Body, folder: &Path, room: &Room) -> Result<Self, String> {
+        let (size, body) = (announced_size(headers), body.into_data_stream());
+        match room_for(size.unwrap_or(0), host::free_space(folder), room) {
+            Ok(kept) => {
+                let (folder, room) = (folder.into(), room.clone());
+                Ok(Self { body: Some(body), folder, room, kept, announced: size.is_some(), size: 0, checked: 0 })
+            }
+            Err(why) => {
+                take_rest(body, UNTIL_CUT_OFF);
+                Err(why)
+            }
+        }
     }
 
     async fn next(&mut self) -> Result<Option<Bytes>, String> {
@@ -622,9 +635,10 @@ impl Pouring {
         let part = part.map_err(|_| "the upload was cut off")?;
         self.size += part.len() as u64;
         if !self.announced && self.size - self.checked > 64 << 20 {
-            check_room(self.size, host::free_space(&self.folder))?;
+            self.kept = room_for(self.size, host::free_space(&self.folder), &self.room)?;
             self.checked = self.size;
         }
+        self.kept.used(part.len());
         Ok(Some(part))
     }
 }
@@ -680,6 +694,7 @@ async fn careful(request: Request, next: Next) -> Response {
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_FRAME_OPTIONS, "DENY"),
+        (header::HeaderName::from_static("cross-origin-resource-policy"), "same-origin"),
         (header::CACHE_CONTROL, "no-store"),
         (header::CONTENT_SECURITY_POLICY, rules),
     ] {
@@ -1198,8 +1213,18 @@ async fn code(State(app): Shared, uri: Uri) -> Answer {
 async fn picture_file(State(app): Shared, UrlPath(id): UrlPath<String>) -> Answer {
     let path = app.inbox.find(&id).and_then(|item| item.path).ok_or_else(not_found)?;
     let kind = picture::shown_as(&path).ok_or_else(not_found)?;
-    let data = tokio::fs::read(path).await.map_err(|_| not_found())?;
-    Ok(([(header::CONTENT_TYPE, kind)], data).into_response())
+    let file = tokio::fs::File::open(path).await.map_err(|_| not_found())?;
+    let size = file.metadata().await.map_err(failed)?.len();
+    // In parts, because the name says that it is a picture, but it may be as large as a video.
+    let parts = unfold((file, size), |(mut file, left)| async move {
+        if left == 0 {
+            return None;
+        }
+        let mut part = vec![0; left.min(256 << 10) as usize];
+        let done = file.read_exact(&mut part).await;
+        Some((done.map(|size| Bytes::from(part).slice(..size)), (file, left - left.min(256 << 10))))
+    });
+    Ok(([(header::CONTENT_TYPE, kind.to_string()), (header::CONTENT_LENGTH, size.to_string())], Body::from_stream(parts)).into_response())
 }
 
 /// Says who gets it, if that is only one of several phones.
@@ -1355,7 +1380,7 @@ impl Site {
         let (open, watching) = watch::channel(());
         let address = listener.local_addr();
         let task = tokio::spawn(async move {
-            let _ = axum::serve(Door { listener, watching }, side.into_make_service_with_connect_info::<Caller>()).await;
+            guests::serve(Door { listener, watching }, side).await;
         });
         Self { task, address: address.ok(), _open: open }
     }
@@ -1374,13 +1399,7 @@ impl Site {
 
 /// Who is asking.
 #[derive(Clone)]
-struct Caller(IpAddr);
-
-impl Connected<IncomingStream<'_, Door>> for Caller {
-    fn connect_info(stream: IncomingStream<'_, Door>) -> Self {
-        Self(stream.remote_addr().ip())
-    }
-}
+pub struct Caller(pub IpAddr);
 
 struct Door {
     listener: TcpListener,
