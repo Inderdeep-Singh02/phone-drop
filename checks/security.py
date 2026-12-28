@@ -1,16 +1,18 @@
 # What somebody else could try: on the same network, from another account here, or with a file that arrives.
 # Harmless: the libraries it puts next to the program are copies of Windows' own.
-import common as c, ctypes, http.client, pathlib, shutil, socket, subprocess, tempfile, threading, time
+import common as c, ctypes, http.client, json, pathlib, shutil, socket, subprocess, tempfile, threading, time
 from ctypes import wintypes as w
 from common import check, PHONE
 kernel=ctypes.WinDLL("kernel32"); kernel.OpenProcess.restype=w.HANDLE; windows=pathlib.Path(r"C:\Windows\System32"); EXE=pathlib.Path(c.EXE)
 kernel.SetErrorMode(0x8003)  # the programs started here take this over, so nothing pops up if one can't start
-for name,takes in (("CloseHandle",[w.HANDLE]),("K32EnumProcessModulesEx",[w.HANDLE,ctypes.c_void_p,w.DWORD,ctypes.c_void_p,w.DWORD]),("K32GetModuleFileNameExW",[w.HANDLE,w.HMODULE,w.LPWSTR,w.DWORD])): getattr(kernel,name).argtypes=takes
+for name,takes in (("CloseHandle",[w.HANDLE]),("K32EnumProcessModulesEx",[w.HANDLE,ctypes.c_void_p,w.DWORD,ctypes.c_void_p,w.DWORD]),("K32GetModuleFileNameExW",[w.HANDLE,w.HMODULE,w.LPWSTR,w.DWORD]),("K32GetProcessMemoryInfo",[w.HANDLE,ctypes.c_void_p,w.DWORD])): getattr(kernel,name).argtypes=takes
 def libraries(pid):
     process=kernel.OpenProcess(0x410,False,pid); found=(w.HMODULE*2048)(); size=w.DWORD(); path=ctypes.create_unicode_buffer(1024); paths=[]
     kernel.K32EnumProcessModulesEx(process,found,ctypes.sizeof(found),ctypes.byref(size),3)
     for one in found[:size.value//ctypes.sizeof(w.HMODULE)]: kernel.K32GetModuleFileNameExW(process,one,path,1024); paths.append(pathlib.Path(path.value))
     kernel.CloseHandle(process); return [p for p in paths if p.suffix.lower()!=".exe"]
+def most_memory(pid):  # it ever had to itself, in MB
+    process=kernel.OpenProcess(0x410,False,pid); info=(ctypes.c_size_t*9)(); kernel.K32GetProcessMemoryInfo(process,info,72); kernel.CloseHandle(process); return info[8]/2**20
 
 # Libraries come from Windows only, also when the program is in Downloads
 here=pathlib.Path(tempfile.mkdtemp(prefix="phonedrop_")); (here/"a.png").write_bytes(c.pic("PNG"))  # a real iPhone picture: Microsoft's decoders for it load more
@@ -42,9 +44,9 @@ for port,(what,extra) in enumerate((("",{}),(" with a .local file",{"PhoneDrop.e
 # Strangers on the network can't take all the room, and nobody who is really sending is cut off
 def line(a,start=b"",own=None):  # one connection to the phone's side, maybe from an address of its own
     s=socket.create_connection((PHONE,a.port),timeout=5,source_address=(own,0) if own else None); s.sendall(start); return s
-def is_open(s):
+def is_open(s):  # and nothing was said yet
     s.setblocking(False)
-    try: return s.recv(1)!=b""
+    try: return s.recv(1) is None
     except BlockingIOError: return True
     except OSError: return False
 a=c.App(8794,"--no-clipboard")
@@ -61,5 +63,17 @@ try:
     check("a minute later the unfinished ones are gone",not any(map(is_open,many)) and not is_open(idle),sum(map(is_open,many)))
     slow.sendall(b"x"); slow.settimeout(10); answer=slow.recv(200); check(f"a slow upload of {time.time()-start:.0f} s gets through",b" 200 " in answer,answer)
     r=a.req("GET","/code.svg"); check("other websites can't show the code",r[2]["Cross-Origin-Resource-Policy"]=="same-origin"); check("both names of the page work",a.req("GET","/api/state",host="127.0.0.1")[0]==200 and a.req("GET","/api/state",host="localhost")[0]==200)
+finally: a.stop()
+
+# A phone that was linked and isn't friendly any more
+a=c.App(8795,"--no-clipboard")
+try:
+    form=lambda body: a.phone("POST","send",body,{"Content-Type":"multipart/form-data; boundary=B"})
+    before=most_memory(a.p.pid); r=form(b"--B\r\n\r\nhello\r\n--B--\r\n"); check("a part that doesn't say what it is",r[0]==400 and b"went wrong" not in r[1],r[:2])
+    r=form(b'--B\r\nContent-Disposition: form-data; name="a"\r\n\r\n\r\n'*200_000+b"--B--\r\n"); check("200,000 parts are refused",r[0]==400,r[:2])
+    r=form(b"--B\r\n"+b"\xff"*15_000_000+b"\r\n\r\nx\r\n--B--\r\n"); check("15 MB about a part are refused",r[0]==400,r[:2])
+    now=most_memory(a.p.pid); check(f"none of that needs much memory ({before:.0f} -> {now:.0f} MB)",now-before<40)
+    a.send(file=("a.jpg","image/jpeg",b"\xff\xd8\xff"+bytes(60_000_000))); before=most_memory(a.p.pid); one=json.loads(a.req("GET","/api/state")[1])["items"][0]["id"]; r=a.req("GET","/file/"+one); now=most_memory(a.p.pid)
+    check(f"a large picture is shown bit by bit ({before:.0f} -> {now:.0f} MB)",r[0]==200 and len(r[1])==60_000_003 and now-before<20); r=None
 finally: a.stop()
 c.done("security")

@@ -12,6 +12,10 @@ pub struct Part {
     pub data: Range<usize>,
 }
 
+/// The Shortcut sends two, each with a few short lines about it.
+const MOST_PARTS: usize = 16;
+const LONGEST_HEAD: usize = 8 << 10;
+
 /// {field: part}
 pub fn parse(body: &[u8], boundary: &str) -> Result<HashMap<String, Part>, String> {
     let line = [b"--", boundary.as_bytes()].concat();
@@ -19,15 +23,20 @@ pub fn parse(body: &[u8], boundary: &str) -> Result<HashMap<String, Part>, Strin
     let end_finder = memmem::Finder::new(&end_line);
     let mut parts = HashMap::new();
     let mut at = memmem::find(body, &line);
+    let mut count = 0;
     while let Some(position) = at {
         let start = position + line.len();
         if body.get(start..start + 2) != Some(b"\r\n") {
             break;
         }
+        count += 1;
+        if count > MOST_PARTS {
+            return Err("the upload has too many parts".into());
+        }
         let end = start + end_finder.find(&body[start..]).ok_or("the upload was cut off")?;
-        if let Some(split) = memmem::find(&body[start..end], b"\r\n\r\n") {
+        if let Some(split) = memmem::find(&body[start..end.min(start + LONGEST_HEAD)], b"\r\n\r\n") {
             let (mut field, mut file_name, mut kind) = (String::new(), String::new(), String::new());
-            for header in String::from_utf8_lossy(&body[start + 2..start + split]).split("\r\n") {
+            for header in String::from_utf8_lossy(&body[start..start + split]).split("\r\n") {
                 let (name, value) = header.split_once(':').unwrap_or((header, ""));
                 if name.trim().eq_ignore_ascii_case("content-disposition") {
                     field = parameter(value, "name").unwrap_or_default();
@@ -106,5 +115,14 @@ mod tests {
         assert_eq!((parts["file"].file_name.as_str(), parts["file"].kind.as_str()), ("d.pdf", "application/pdf"));
         assert!(parse(&body[..body.len() - 12], "Bound").is_err(), "cut off");
         assert!(parse(b"", "Bound").unwrap().is_empty());
+    }
+
+    #[test]
+    fn odd_forms_do_no_harm() {
+        let bare = parse(b"--B\r\n\r\nhello\r\n--B--", "B").unwrap();
+        assert_eq!(bare[""].data, 7..12);
+        assert!(parse(&b"--B\r\nA: b\r\n\r\nx\r\n".repeat(17), "B").is_err());
+        let long = [b"--B\r\n", &[0xff; LONGEST_HEAD][..], b"\r\n\r\nx\r\n--B--"].concat();
+        assert!(parse(&long, "B").unwrap().is_empty());
     }
 }

@@ -2,6 +2,7 @@
 //! HEVC extensions are there, which most laptops have.
 
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use windows::Foundation::{AsyncStatus, IAsyncAction, IAsyncOperation};
@@ -12,6 +13,11 @@ use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLi
 use windows::core::{Error, GUID, HSTRING, PCWSTR, Result, RuntimeType, w};
 
 const PATIENCE: Duration = Duration::from_secs(60);
+/// The largest an iPhone takes are panoramas with about 63 million. A small file can claim to have far more,
+/// and each needs up to seven bytes of memory.
+const MOST_PIXELS: u64 = 80_000_000;
+/// One at a time, however many arrive together.
+static ONE: Mutex<()> = Mutex::new(());
 
 /// The kind of picture, from its first bytes. Names can be wrong.
 pub fn kind(data: &[u8]) -> Option<&'static str> {
@@ -81,8 +87,15 @@ fn decoder(path: &Path) -> Result<BitmapDecoder> {
     finish(BitmapDecoder::CreateAsync(&finish(file(path)?.OpenAsync(FileAccessMode::Read)?)?)?)
 }
 
+fn not_too_large(picture: &BitmapDecoder) -> Result<()> {
+    let pixels = picture.PixelWidth()? as u64 * picture.PixelHeight()? as u64;
+    if pixels > MOST_PIXELS { Err(Error::new(E_ABORT, "it has too many pixels")) } else { Ok(()) }
+}
+
 /// An iPhone photo as a JPG that opens anywhere: upright, and in standard instead of wide colour.
 pub fn heic_to_jpg(from: &Path, to: &Path) -> Result<()> {
+    let _one = ONE.lock();
+    not_too_large(&decoder(from)?)?;
     convert(from, to, BitmapEncoder::JpegEncoderId()?)
 }
 
@@ -108,7 +121,9 @@ fn convert(from: &Path, to: &Path, kind: GUID) -> Result<()> {
 
 /// The picture as the clipboard wants it: 24 bits a pixel, bottom row first, on white.
 pub fn as_dib(path: &Path) -> Result<Vec<u8>> {
+    let _one = ONE.lock();
     let decoder = decoder(path)?;
+    not_too_large(&decoder)?;
     let (width, height) = (decoder.OrientedPixelWidth()? as usize, decoder.OrientedPixelHeight()? as usize);
     let pixels = finish(decoder.GetPixelDataTransformedAsync(
         BitmapPixelFormat::Bgra8,
@@ -137,4 +152,31 @@ pub fn as_dib(path: &Path) -> Result<Vec<u8>> {
         dib.resize(start + row, 0);
     }
     Ok(dib)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn white(path: &Path, width: u32, height: u32) {
+        let mut encoder = png::Encoder::new(std::fs::File::create(path).unwrap(), width, height);
+        encoder.set_depth(png::BitDepth::One);
+        let mut writer = encoder.write_header().unwrap();
+        let mut lines = writer.stream_writer().unwrap();
+        let line = vec![0xff; (width as usize).div_ceil(8)];
+        (0..height).for_each(|_| std::io::Write::write_all(&mut lines, &line).unwrap());
+        lines.finish().unwrap();
+    }
+
+    #[test]
+    fn small_files_with_huge_pictures_stay_files() {
+        let path = std::env::temp_dir().join(format!("phonedrop_test_{}.png", std::process::id()));
+        white(&path, 64, 32);
+        assert_eq!(as_dib(&path).unwrap().len(), 40 + 64 * 32 * 3);
+        white(&path, 30_000, 30_000);
+        assert!(path.metadata().unwrap().len() < 1 << 20);
+        let (small, large) = (as_dib(&path), heic_to_jpg(&path, &path.with_extension("jpg")));
+        std::fs::remove_file(&path).unwrap();
+        assert!([small.err(), large.err()].iter().all(|why| why.as_ref().unwrap().message().contains("too many pixels")));
+    }
 }

@@ -702,8 +702,18 @@ async fn code(State(app): Shared) -> Answer {
 async fn picture_file(State(app): Shared, UrlPath(id): UrlPath<String>) -> Answer {
     let path = app.inbox.find(&id).and_then(|item| item.path).ok_or_else(not_found)?;
     let kind = picture::shown_as(&path).ok_or_else(not_found)?;
-    let data = tokio::fs::read(path).await.map_err(|_| not_found())?;
-    Ok(([(header::CONTENT_TYPE, kind)], data).into_response())
+    let file = tokio::fs::File::open(path).await.map_err(|_| not_found())?;
+    let size = file.metadata().await.map_err(failed)?.len();
+    // In parts, because the name says that it is a picture, but it may be as large as a video.
+    let parts = unfold((file, size), |(mut file, left)| async move {
+        if left == 0 {
+            return None;
+        }
+        let mut part = vec![0; left.min(256 << 10) as usize];
+        let done = file.read_exact(&mut part).await;
+        Some((done.map(|size| Bytes::from(part).slice(..size)), (file, left - left.min(256 << 10))))
+    });
+    Ok(([(header::CONTENT_TYPE, kind.to_string()), (header::CONTENT_LENGTH, size.to_string())], Body::from_stream(parts)).into_response())
 }
 
 async fn send_text(State(app): Shared, text: String) -> Answer {
